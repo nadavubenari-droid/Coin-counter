@@ -626,6 +626,11 @@
         if (fit.r > c.rr * 1.2) c.rr = fit.r * 1.1; // coin was under-segmented (colour close to the surface)
       }
     }
+    // refinement can pull two candidates onto the same coin: keep one
+    for (let i = coins.length - 1; i >= 0; i--) {
+      const a = coins[i];
+      for (let j = 0; j < i; j++) { const b = coins[j]; if (Math.hypot(a.x - b.x, a.y - b.y) < Math.max(a.fr || a.rr, b.fr || b.rr) * 0.6) { if ((a.gp || 0) > (b.gp || 0)) coins[j] = a; coins.splice(i, 1); break; } }
+    }
     // shape: 5-sheqel coins are 12-sided — look for a 12-fold ripple in the outline (rotation-free, via DFT)
     for (const c of coins) {
       const R0 = c.fr || c.rr, K = 96, prof = [];
