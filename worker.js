@@ -1,4 +1,4 @@
-importScripts("refs.js?v=33", "mlp.js?v=33", "gbt.js?v=33", "detect.js?v=33");
+importScripts("refs.js?v=34", "mlp.js?v=34", "gbt.js?v=34", "detect.js?v=34");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -20,6 +20,22 @@ async function loadOnnx(url, minSize) {
 }
 function loadModel() { return ml || (ml = loadOnnx("model/coins.onnx", 100000)); }
 function loadCls() { return mc || (mc = loadOnnx("model/coin_cls.onnx", 50000)); }
+let mg = null; function loadGold() { return mg || (mg = loadOnnx("model/coin_gold.onnx", 50000)); }
+function rot90(c) { const o = new Uint8ClampedArray(c.length); for (let y = 0; y < CROP; y++) for (let x = 0; x < CROP; x++) { const s = (y * CROP + x) * 3, d = (x * CROP + (CROP - 1 - y)) * 3; o[d] = c[s]; o[d + 1] = c[s + 1]; o[d + 2] = c[s + 2]; } return o; }
+// the brass expert (10 ag vs ½): each gold coin judged from 4 turns, then it decides when sure
+async function goldExpert(sess, res, crops) {
+  const idx = res.coins.map((c, i) => i).filter(i => res.coins[i].d === "0.1" || res.coins[i].d === "0.5");
+  if (!idx.length) return res;
+  const batch = []; for (const i of idx) { let c = crops[i]; for (let k = 0; k < 4; k++) { batch.push(c); c = rot90(c); } }
+  const P = await classify(sess, batch);
+  idx.forEach((i, q) => {
+    let a = 0; for (let k = 0; k < 4; k++) a += P[q * 4 + k][0] / 4; // P(10 ag)
+    const c = res.coins[i]; c.gold = +a.toFixed(3);
+    const d = a >= 0.75 ? "0.1" : a <= 0.25 ? "0.5" : null;
+    if (d && d !== c.d) { c.d = d; c.cls = "G"; c.byGold = true; }
+  });
+  return res;
+}
 
 /* ---------- close-ups: each coin cut from the FULL-resolution photo, so the engraving stays sharp ----------
    128 x 128 pixels, coin centred, its rim at 56 px from the centre (same framing for every photo size) */
@@ -113,6 +129,11 @@ async function detectML(sess, rgba, w, h) {
    all coins together; a silver coin whose size fits another silver type far better than its label is relabelled. */
 const MM = { "0.1": 22, "0.5": 26, "1": 18, "2": 21.6, "5": 24, "10": 23 };
 function sizeCheck(res) {
+  // coins lie side by side: one whose centre sits inside another is a double detection
+  const rank = c => (c.yoloOnly ? 0 : 2) + (c.both ? 1 : 0) + c.r / 1e4;
+  const keep = res.coins.slice().sort((a, b) => rank(b) - rank(a)), kept = [];
+  for (const c of keep) if (!kept.some(k => Math.hypot(k.x - c.x, k.y - c.y) < Math.max(k.r, c.r) * 0.8)) kept.push(c);
+  if (kept.length < res.coins.length) res.coins = res.coins.filter(c => kept.includes(c));
   const cs = res.coins.filter(c => !c.yoloOnly && MM[c.d]);
   if (cs.length < 4) return res;
   for (let pass = 0; pass < 2; pass++) {
@@ -191,7 +212,7 @@ function fuseWith(base, yolo, used, out, allowed) {
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
-  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k } }); return; }
+  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()) } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
@@ -205,8 +226,11 @@ self.onmessage = async e => {
     const S = w / tw, crops = r.coins.map(c => cropCoin(full, w, h, c.x * S, c.y * S, c.r * S));
     const cls = await loadCls();
     if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
-    r = sizeCheck(r);
-    r.crops = crops.map(c => c.buffer); r.crop = CROP;
+    const gold = await loadGold();
+    if (gold && crops.length) { try { r = await goldExpert(gold, r, crops); } catch (err) { /* keep */ } }
+    r.coins.forEach((c, i) => (c._crop = crops[i]));
+    r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
+    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });
