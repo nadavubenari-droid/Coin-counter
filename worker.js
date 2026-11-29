@@ -1,4 +1,4 @@
-importScripts("refs.js?v=34", "mlp.js?v=34", "gbt.js?v=34", "detect.js?v=34");
+importScripts("refs.js?v=35", "mlp.js?v=35", "gbt.js?v=35", "detect.js?v=35");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -63,8 +63,14 @@ async function classify(sess, crops) {
 }
 // the engraving model's opinion joins the others; it decides when it is sure, within the colour / shape rules
 function engraving(res, probs) {
+  const drop = new Set();
   res.coins.forEach((c, q) => {
-    const p = probs[q]; if (!p) return;
+    let p = probs[q]; if (!p) return;
+    if (p.length > CLASSES.length) { // the model can also say "not a coin"
+      const px = p[CLASSES.length]; c.notCoin = +px.toFixed(3);
+      if (px >= 0.85 && !c.both) { drop.add(c); return; }
+      const s = p.slice(0, CLASSES.length).reduce((a, b) => a + b, 0) || 1; p = p.slice(0, CLASSES.length).map(v => v / s);
+    }
     const S = {}; CLASSES.forEach((k, i) => (S[k] = 1.3 * p[i]));
     const hasP = c.gprob && Object.keys(c.gprob).length;
     if (hasP) for (const k in c.gprob) S[k] += 0.6 * c.gprob[k]; else S[c.d] += 0.5;
@@ -79,6 +85,7 @@ function engraving(res, probs) {
     c.eng = CLASSES[p.indexOf(Math.max(...p))]; c.engP = Math.max(...p);
     if (d !== c.d) { c.d = d; c.cls = CLS[d]; c.byEngraving = true; }
   });
+  if (drop.size) { res.coins = res.coins.filter(c => !drop.has(c)); res.dropped = drop.size; }
   return res;
 }
 
@@ -224,11 +231,11 @@ self.onmessage = async e => {
     }
     // close-ups from the full-resolution photo: for the engraving model, and kept with the photo for training
     const S = w / tw, crops = r.coins.map(c => cropCoin(full, w, h, c.x * S, c.y * S, c.r * S));
+    r.coins.forEach((c, i) => (c._crop = crops[i])); // each close-up travels with its coin
     const cls = await loadCls();
     if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
     const gold = await loadGold();
-    if (gold && crops.length) { try { r = await goldExpert(gold, r, crops); } catch (err) { /* keep */ } }
-    r.coins.forEach((c, i) => (c._crop = crops[i]));
+    if (gold && r.coins.length) { try { r = await goldExpert(gold, r, r.coins.map(c => c._crop)); } catch (err) { /* keep */ } }
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
     r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
