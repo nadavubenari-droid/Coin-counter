@@ -106,6 +106,28 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .modal div{background:var(--card);color:var(--ink);border-radius:16px;padding:18px;max-width:360px;width:100%}
 .modal p{margin:0 0 14px}
 .modal .r{display:flex;gap:8px;justify-content:flex-start}
+#cam{position:fixed;inset:0;background:#000;z-index:40;color:#fff}
+#vid{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+.flash.on{opacity:.8;transition:none}
+.ctop{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:max(10px,env(safe-area-inset-top)) 12px 10px;background:linear-gradient(#000c,#0000)}
+.cbtn{background:#0008;color:#fff;border-color:#fff4;min-height:44px}
+.cbtn.pri{background:var(--brass);color:#1b1403;border-color:var(--brass)}
+.cstat{text-align:center;line-height:1.2}.cstat b{display:block;font:400 26px "Secular One",sans-serif;color:#ffd25e}.cstat span{font-size:14px;color:#ddd}
+.cbot{position:absolute;bottom:0;left:0;right:0;padding:10px 12px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(#0000,#000d 30%)}
+.cchips{display:flex;gap:6px;overflow-x:auto;padding-bottom:10px;scrollbar-width:none}
+.cchips button{flex:none;min-height:40px;border-radius:20px;padding:0 12px;font-size:15px;background:#0009;color:#fff;border-color:#fff5}
+.cchips button.on{background:#fff;color:#111}
+.crow{display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+.shutter{width:76px;height:76px;border-radius:50%;background:#fff;border:6px solid #fff6;box-shadow:0 0 0 3px #fff;padding:0;min-height:0}
+.shutter:active{transform:scale(.94)}
+.cthumb{justify-self:start;width:58px;height:58px;padding:0;border-radius:12px;overflow:hidden;position:relative;background:#222;border:2px solid #fff8;min-height:0}
+.cthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.cthumb span{position:absolute;inset:auto 0 0 0;background:#000a;font:400 13px "Secular One",sans-serif;color:#ffd25e;text-align:center}
+.cthumb:not(.has){visibility:hidden}
+.cq{justify-self:end;font-size:14px;color:#ddd;text-align:center;min-width:58px}
+.chint{margin:8px 0 0;font-size:13px;color:#ccc;text-align:center}
+.chk{display:inline-block;background:#fff4d6;color:#5a4100;border-radius:8px;padding:1px 7px;font-size:13px;margin-top:3px}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 @media print{.foot,.noprint,.toast{display:none!important}body{background:#fff}.wrap{padding:0}.rep{border:0;padding:0}}
 </style>
@@ -121,13 +143,34 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
     <div class="amt" id="hAmt">0.00 ₪</div>
     <div class="sub" id="hSub">עוד לא צולמו מטבעות</div>
     <div class="row">
-      <label class="btn pri big"><input type="file" accept="image/*" capture="environment" class="pick">📷 צלם מטבעות</label>
-      <label class="btn big"><input type="file" accept="image/*" multiple class="pick">🖼️ מהגלריה</label>
+      <button type="button" class="pri big" id="openCam">📷 צלם מטבעות</button>
+      <label class="btn big"><input type="file" accept="image/*" multiple class="pick" id="galPick">🖼️ מהגלריה</label>
+      <input type="file" accept="image/*" capture="environment" class="hide" id="natCam">
     </div>
     <p class="tip">לתוצאה הכי טובה: מטבעות בשכבה אחת, בלי ערימות, על משטח חלק בצבע שונה מהמטבעות (מגבת כהה או דף לבן; לא שולחן עץ חום), מצלמים מלמעלה. שני הצדדים של המטבע נספרים.</p>
   </div>
   <h2>תמונות בספירה</h2>
   <div class="list" id="list"></div>
+</section>
+
+<!-- CAMERA (burst) -->
+<section id="cam" class="hide">
+  <video id="vid" playsinline muted autoplay></video>
+  <div class="flash" id="flash"></div>
+  <div class="ctop">
+    <button type="button" id="camDone" class="cbtn">סיום</button>
+    <div class="cstat"><b id="cAmt">0.00 ₪</b><span id="cSub">0 תמונות</span></div>
+    <button type="button" id="camReport" class="cbtn pri">הפק דוח</button>
+  </div>
+  <div class="cbot">
+    <div class="cchips" id="cChips"></div>
+    <div class="crow">
+      <button type="button" class="cthumb" id="cLast" aria-label="בטל צילום אחרון"><img id="cLastImg" alt=""><span id="cLastN"></span></button>
+      <button type="button" class="shutter" id="shutter" aria-label="צלם"></button>
+      <div class="cq" id="cQ"></div>
+    </div>
+    <p class="chint" id="cHint">צלמו תמונה אחרי תמונה. בחרו סוג למעלה אם כל המטבעות בצילום מאותו סוג.</p>
+  </div>
 </section>
 
 <!-- REVIEW -->

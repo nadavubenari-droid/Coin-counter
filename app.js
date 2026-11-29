@@ -52,7 +52,7 @@ function show(v, push) {
   if (push && v !== "home") history.pushState({ v }, "");
   scrollTo(0, 0);
 }
-addEventListener("popstate", () => { cur = null; show("home"); renderHome(); });
+addEventListener("popstate", () => { stopCamera(); cur = null; show("home"); renderHome(); });
 function toast(t) {
   const el = document.createElement("div"); el.className = "toast"; el.textContent = t;
   document.body.append(el); setTimeout(() => el.remove(), 2400);
@@ -67,7 +67,7 @@ function renderHome() {
   $("list").innerHTML = photos.length ? photos.map((p, i) => {
     const n = counts(p.coins);
     const lines = D.filter(d => n[d.k]).map(d => `${n[d.k]} × ${d.n}`).join(" · ") || "אין מטבעות";
-    return `<div class="card"><img src="${urlOf(p)}" alt=""><div><b>${money(sumA(p.coins))}</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} מטבעות<br>${esc(lines)}</div></div>
+    return `<div class="card"><img src="${urlOf(p)}" alt=""><div><b>${money(sumA(p.coins))}</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} מטבעות<br>${esc(lines)}</div>${p.check ? `<span class="chk">⚠ בדקו את סוג המטבעות</span>` : ""}</div>
     <div class="acts"><button type="button" data-ed="${p.id}">ערוך</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
   }).join("") : `<div class="empty">התמונות שתצלמו יופיעו כאן, והסכום יתעדכן אחרי כל תמונה.</div>`;
 }
@@ -119,7 +119,7 @@ function drawScaled(bm, max) {
 let cur = null, hist = [], popAt = null, queue = [], qTotal = 0;
 
 // detect coins in an image file; returns a review object (cur-shaped)
-async function analyzeFile(f) {
+async function analyzeFile(f, forced) {
   const bm = await loadBitmap(f);
   const store = drawScaled(bm, 1400);
   const blob = await new Promise(r => store.toBlob(r, "image/jpeg", 0.85));
@@ -139,6 +139,8 @@ async function analyzeFile(f) {
         o.note = `סימנתי את כולם כ־${by[memo].n}, כמו בפעם הקודמת. אם זה לא נכון, בחרו את הסוג הנכון למעלה.`;
       } else if (only !== "B") { o.mode = null; o.note = only === "G" ? "כל המטבעות זהובים. בחרו למעלה אם הם 10 אגורות או ½ שקל." : "כל המטבעות כסופים. בחרו למעלה אם הם 1, 2 או 5 שקלים."; }
     } else if (o.uncertain) o.note = "בדקו שסוגי המטבעות נכונים, ותקנו בהקשה אם צריך.";
+    o.check = o.mode === null;
+    if (forced && by[forced] && o.coins.length) { o.coins.forEach(c => (c.d = forced)); o.mode = forced; o.note = ""; o.check = false; }
   } catch { o.note = "הזיהוי נכשל. אפשר לסמן את המטבעות בהקשה."; }
   return o;
 }
@@ -155,18 +157,87 @@ async function nextInQueue(first) {
   $("busy").classList.add("hide"); renderReview();
 }
 function finishQueue() { queue = []; qTotal = 0; cur = null; history.back(); }
-for (const inp of document.querySelectorAll(".pick")) inp.addEventListener("change", e => {
-  const files = [...(e.target.files || [])].filter(f => /^image\//.test(f.type) || !f.type); e.target.value = "";
+$("galPick").addEventListener("change", async e => {
+  const files = [...(e.target.files || [])]; e.target.value = "";
   if (!files.length) return;
-  queue = files; qTotal = files.length; nextInQueue(true);
+  let i = 0, n = 0;
+  const tt = document.createElement("div"); tt.className = "toast"; document.body.append(tt);
+  for (const f of files) {
+    i++; tt.textContent = `מעבד תמונה ${i} מתוך ${files.length}…`;
+    try { const o = await analyzeFile(f); await savePhoto(o); n++; renderHome(); } catch {}
+  }
+  tt.remove(); toast(`נוספו ${n} תמונות`); renderHome();
 });
+// fallback when the in-page camera is unavailable: phone camera app, photo saved straight to the count
+$("natCam").addEventListener("change", async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+  toast("מזהה מטבעות…");
+  try { const o = await analyzeFile(f, camType); const coins = await savePhoto(o); renderHome(); toast(`נוסף: ${coins.length} מטבעות, ${money(sumA(coins))} · אפשר לצלם עוד`); } catch { toast("לא הצלחתי לפתוח את התמונה"); }
+});
+
+/* ---------- burst camera ---------- */
+let stream = null, camType = null, camJobs = Promise.resolve(), camPending = 0, camShots = [];
+$("cChips").innerHTML = `<button type="button" data-k="" class="on">סוג: אוטומטי</button>` + D.map(d => `<button type="button" data-k="${d.k}">${d.n}</button>`).join("");
+$("cChips").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  camType = b.dataset.k || null;
+  for (const x of $("cChips").children) x.classList.toggle("on", x === b);
+});
+function camStats() {
+  const all = photos.flatMap(p => p.coins);
+  $("cAmt").textContent = money(sumA(all));
+  $("cSub").textContent = `${photos.length} תמונות · ${all.length} מטבעות`;
+  $("cQ").textContent = camPending ? `מזהה ${camPending}…` : "";
+  const last = camShots[camShots.length - 1], p = last && photos.find(p => p.id === last);
+  $("cLast").classList.toggle("has", !!p);
+  if (p) { $("cLastImg").src = urlOf(p); $("cLastN").textContent = `${p.coins.length} · ${money(sumA(p.coins))}`; }
+}
+async function openCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+  } catch { stream = null; $("natCam").click(); return; }
+  $("vid").srcObject = stream; camShots = [];
+  $("cam").classList.remove("hide"); history.pushState({ v: "cam" }, ""); camStats();
+}
+function stopCamera() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  $("cam").classList.add("hide");
+}
+$("openCam").onclick = openCamera;
+$("shutter").onclick = () => {
+  const v = $("vid"); if (!v.videoWidth) return;
+  const cv = document.createElement("canvas"); cv.width = v.videoWidth; cv.height = v.videoHeight;
+  cv.getContext("2d").drawImage(v, 0, 0);
+  $("flash").classList.add("on"); setTimeout(() => $("flash").classList.remove("on"), 60);
+  if (navigator.vibrate) navigator.vibrate(30);
+  const forced = camType;
+  camPending++; camStats();
+  camJobs = camJobs.then(async () => {
+    const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", 0.9));
+    try { const o = await analyzeFile(blob, forced); await savePhoto(o); camShots.push(photos[photos.length - 1].id); } catch {}
+    camPending--; camStats(); renderHome();
+  });
+};
+$("cLast").onclick = async () => {
+  const id = camShots[camShots.length - 1]; if (!id) return;
+  if (!confirm("למחוק את הצילום האחרון מהספירה?")) return;
+  camShots.pop(); photos = photos.filter(p => p.id !== id); await dbDel(id); camStats(); renderHome();
+};
+$("camDone").onclick = async () => { await camJobs; history.back(); };
+$("camReport").onclick = async () => {
+  $("cQ").textContent = camPending ? "מסיים…" : ""; await camJobs;
+  stopCamera(); if (!photos.some(p => p.coins.length)) { history.back(); return; }
+  history.replaceState({ v: "home" }, ""); buildReport();
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden && stream) { /* keep it simple: close camera when app goes to background */ stopCamera(); history.back(); } });
+
 async function savePhoto(o) {
   const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls }));
   if (o.isNew) {
-    const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: o.blob, w: o.w, h: o.h, coins };
+    const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: o.blob, w: o.w, h: o.h, coins, check: !!o.check };
     photos.push(p); urls.set(p.id, o.url); await dbPut(p);
   } else {
-    const p = photos.find(p => p.id === o.id); p.coins = coins; await dbPut(p);
+    const p = photos.find(p => p.id === o.id); p.coins = coins; p.check = false; await dbPut(p);
   }
   return coins;
 }
