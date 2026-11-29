@@ -555,7 +555,8 @@
                 if (top[1] / tot > 0.6) { if (top[0] === "x") drop = true; else d = top[0]; }
               }
             }
-            if (!drop) coins.push({ x: cands[i].x, y: cands[i].y, r: cands[i].r * 0.95, hough: true, gd: d, gp: 1 - p1[0], fv: z.map(v => +v.toFixed(4)) });
+            const gprob = {}; KEYS.forEach((k, q) => (gprob[k] = 0.3 * p1[q + 1])); GBT.s2.classes.forEach((ci, q) => (gprob[KEYS[ci]] += 0.7 * p2[q]));
+            if (!drop) coins.push({ x: cands[i].x, y: cands[i].y, r: cands[i].r * 0.95, hough: true, gd: d, gp: 1 - p1[0], gprob, fv: z.slice(0, 38).map(v => +v.toFixed(4)) });
           });
           const lowC = coins.filter(c => c.gp < 0.75).length;
           messy = coins.length > 0 && lowC > coins.length * 0.2;
@@ -703,6 +704,7 @@
       const twoTone = (c.bIn - c.bRing > 8 && ring < 8) || (c.rr >= 22 && c.bIn - c.bRing > 12 && c.bRing < c.bIn * 0.58);
       const gold = b > 30 || (b > 11 && hue > 62);
       c.cls = twoTone ? "B" : gold ? "G" : "S";
+      c.twoTone = twoTone;
       c.gam = Math.max(0, Math.min(1, (b - 5) / 16)) * Math.max(0, Math.min(1, (hue - 45) / 25)); // how gold the coin looks, 0..1
     }
     // engraving match per coin (only where the coin is big enough to show its relief)
@@ -759,14 +761,32 @@
     costs.sort((a, b) => a.cost - b.cost);
     const best = costs[0];
     coins.forEach((c, i) => { c.d = best.arr[i]; c.cls = c.d === "10" ? "B" : c.d === "0.1" || c.d === "0.5" ? "G" : "S"; });
-    for (const c of coins) if (c.gd) { c.d = c.gd; c.cls = c.d === "10" ? "B" : c.d === "0.1" || c.d === "0.5" ? "G" : "S"; }
+    for (const c of coins) if (c.gd) c.d = c.gd;
+    // firm physical rules: what a coin must show to be a given type. They undo the confusions a learned
+    // model makes between look-alike coins (dull brass vs silver, round vs 12-sided, plain vs two-tone).
+    for (const c of coins) {
+      const P = c.gprob || null;
+      const allowed = d => {
+        if (d === "10" && !c.twoTone) return false;                 // a 10 sheqel always shows a silver ring around gold
+        if (c.twoTone && d !== "10" && (c.bIn - c.bRing) > 14) return false; // a clear two-tone coin is a 10 sheqel
+        if ((d === "0.1" || d === "0.5") && c.gam != null && c.gam < 0.08 && c.bIn < 4) return false; // plainly grey: not brass
+        if ((d === "1" || d === "2" || d === "5") && c.gam != null && c.gam > 0.92) return false;      // plainly yellow: not silver
+        return true;
+      };
+      if (!allowed(c.d)) {
+        const order = P ? Object.entries(P).sort((a, b) => b[1] - a[1]).map(e => e[0]) : ["0.1", "0.5", "1", "2", "5", "10"];
+        const alt = order.find(allowed);
+        if (alt) c.d = alt;
+      }
+      c.cls = c.d === "10" ? "B" : c.d === "0.1" || c.d === "0.5" ? "G" : "S";
+    }
     const tol = 0.012 * coins.length + 0.01;
     // engraving evidence can settle what size alone cannot (e.g. a photo of only gold coins)
     const mg = coins.filter(c => c.tm && ALLOWED[c.cls].length > 1).map(c => { const o = ALLOWED[c.cls].filter(d => d !== c.d).map(d => c.tm[d] || 0); return (c.tm[c.d] || 0) - Math.max(...o); });
     const tmSure = mg.length > 0 && mg.reduce((p, q) => p + q, 0) / mg.length > 0.12 && Math.min(...mg) > -0.03;
     const uncertain = (costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) && !tmSure) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12) && !tmSure) || (coins.every(c => c.cls === "G") && !tmSure);
 
-    return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db, fv: c.fv })), uncertain };
+    return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db, fv: c.fv, gprob: c.gprob, gp: c.gp, twoTone: c.twoTone, gam: c.gam, not12: c.not12 })), uncertain };
   }
 // exact area-averaging resize (matches OpenCV INTER_AREA used for training)
     function areaResize(src, W, H, tw, th) {
@@ -838,7 +858,9 @@
       const d = Object.entries(vote).sort((a, b) => b[1] - a[1])[0][0];
       const b = (g.items.find(it => it.ri === 0) || g.items[0]).c;
       const n = g.items.length;
-      coins.push(Object.assign({}, b, { d, cls: d === "10" ? "B" : d === "0.1" || d === "0.5" ? "G" : "S",
+      const gprob = {};
+      for (const it of g.items) if (it.c.gprob) for (const k in it.c.gprob) gprob[k] = (gprob[k] || 0) + it.c.gprob[k] / n;
+      coins.push(Object.assign({}, b, { d, gprob, agree: (vote[d] | 0) / looks.length, cls: d === "10" ? "B" : d === "0.1" || d === "0.5" ? "G" : "S",
         x: g.items.reduce((p, it) => p + it.c.x, 0) / n, y: g.items.reduce((p, it) => p + it.c.y, 0) / n, r: g.items.reduce((p, it) => p + it.c.r, 0) / n }));
     }
     return { coins, messy: runs[0].messy, uncertain: runs.some(r => r.uncertain), tta: looks.length };

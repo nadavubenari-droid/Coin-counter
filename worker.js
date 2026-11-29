@@ -1,4 +1,4 @@
-importScripts("refs.js?v=27", "mlp.js?v=27", "gbt.js?v=27", "detect.js?v=27");
+importScripts("refs.js?v=28", "mlp.js?v=28", "gbt.js?v=28", "detect.js?v=28");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -68,19 +68,61 @@ async function detectML(sess, rgba, w, h) {
   return { coins, uncertain: coins.some(c => c.conf < 0.5), ml: true };
 }
 
+/* ---------- fusion: the built-in detector and the YOLO model each vote on every coin ---------- */
+function fuse(base, yolo, w, h) {
+  const used = new Set(), out = [];
+  const allowed = (c, d) => {
+    if (d === "10" && c.twoTone === false) return false;                       // 10 sheqel = gold core in a silver ring
+    if (d !== "10" && c.twoTone && (c.bIn - c.bRing) > 14) return false;
+    if ((d === "0.1" || d === "0.5") && c.gam != null && c.gam < 0.15 && !c.twoTone) return false; // grey coin is not brass
+    if ((d === "1" || d === "2" || d === "5") && c.gam != null && c.gam > 0.85) return false;       // yellow coin is not silver
+    if (d === "5" && c.is12 === false && c.not12) return false;                // round outline: not the 12-sided 5
+    return true;
+  };
+  for (const c of base.coins) {
+    let bi = -1, bd = 1e9;
+    yolo.coins.forEach((y, j) => {
+      if (used.has(j)) return;
+      const dd = Math.hypot(c.x - y.x, c.y - y.y);
+      if (dd < Math.max(c.r, y.r) * 0.5 && dd < bd) { bd = dd; bi = j; }
+    });
+    if (bi < 0) { out.push(c); continue; }
+    used.add(bi);
+    const y = yolo.coins[bi];
+    if (y.d === c.d) { out.push(Object.assign({}, c, { both: true })); continue; }
+    // disagreement: add up the evidence for every type and keep the best one the coin's look allows
+    const P = Object.assign({ "0.1": 0, "0.5": 0, "1": 0, "2": 0, "5": 0, "10": 0 }, c.gprob || {});
+    const hasP = c.gprob && Object.keys(c.gprob).length;
+    if (!hasP) P[c.d] += 0.6; // classical decision without model probabilities: trust it like a confident vote
+    P[c.d] += 0.15 * (c.agree || 1);  // the built-in pipeline's vote across its 3 looks
+    P[y.d] += 0.7 * y.conf;
+    const order = Object.entries(P).sort((a, b) => b[1] - a[1]).map(e => e[0]);
+    const d = order.find(k => allowed(c, k)) || c.d;
+    out.push(Object.assign({}, c, { d, cls: CLS[d], fused: true }));
+  }
+  // coins only YOLO saw: keep them when it is sure and they don't sit inside / on top of a known coin
+  yolo.coins.forEach((y, j) => {
+    if (used.has(j) || y.conf < 0.6) return;
+    if (out.some(c => Math.hypot(c.x - y.x, c.y - y.y) < (c.r + y.r) * 0.7)) return;
+    const fam = out.length ? out.map(c => c.r).sort((a, b) => a - b)[out.length >> 1] : y.r;
+    if (y.r < fam / 1.8 || y.r > fam * 1.8) return; // a coin can't be half or double the others' size
+    out.push(Object.assign({}, y, { yoloOnly: true }));
+  });
+  return { coins: out, messy: base.messy, uncertain: base.uncertain || out.some(c => c.yoloOnly), tta: base.tta, ml: true };
+}
+
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
   if (probe) { const s = await loadModel(); self.postMessage({ id, ok: true, res: { model: !!s } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
+    // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
+    let r = self.detectCoinsTTA(full, w, h, tw, th, { wantB64: true, extraRefs: extra, mine });
+    r.coins.forEach(c => { delete c.tm; delete c.desc; });
     const sess = await loadModel();
-    let r = null;
-    if (sess) { try { r = await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th); } catch (err) { r = null; } }
-    if (!r) {
-      // several looks at the photo (sizes and rotations), then a vote per coin: slower, steadier
-      r = self.detectCoinsTTA(full, w, h, tw, th, { wantB64: true, extraRefs: extra, mine });
-      r.coins.forEach(c => { delete c.tm; delete c.desc; });
+    if (sess) {
+      try { r = fuse(r, await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th), tw, th); } catch (err) { /* keep built-in result */ }
     }
     self.postMessage({ id, ok: true, res: r });
   } catch (err) {
