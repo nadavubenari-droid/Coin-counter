@@ -158,6 +158,16 @@
     const all = (REFS || []).concat(EXTRA || []);
     return all.length ? all : null;
   }
+  function mlpForward(M, f) {
+    let v = f.map((x, i) => (x - M.mu[i]) / M.sd[i]);
+    for (let l = 0; l < M.W.length; l++) {
+      const Wl = M.W[l], bl = M.b[l], out = new Array(bl.length);
+      for (let j = 0; j < bl.length; j++) { let s = bl[j]; for (let i = 0; i < v.length; i++) s += v[i] * Wl[i * bl.length + j]; out[j] = l < M.W.length - 1 ? Math.max(0, s) : s; }
+      v = out;
+    }
+    const mx = Math.max(...v), e = v.map(x => Math.exp(x - mx)), se = e.reduce((p, q) => p + q, 0);
+    return e.map(x => x / se);
+  }
   function enc(p) { let s = ""; for (let i = 0; i < p.length; i++) s += String.fromCharCode(Math.max(-127, Math.min(127, Math.round(p[i] * 32))) & 255); return typeof btoa === "function" ? btoa(s) : Buffer.from(s, "binary").toString("base64"); }
 
   function detectCoins(rgba, w, h, opts) {
@@ -378,7 +388,49 @@
       coins.length = 0; coins.push(...keep);
     }
     // sanity check: does every reported coin have a real rim? If not, the photo is too busy to trust
-    let messy = false;
+    let messy = false, relief = null;
+    const coinFeatures = (c, rim) => {
+      const { x, y } = c, r = c.r;
+      const t = rim(x, y, Math.max(4, Math.round(r * 0.85)), Math.round(r * 1.15));
+      const rr = t.r || r;
+      const zone = (a, b) => { const l = [], A2 = [], B2 = []; let ge = 0, n = 0;
+        const st = Math.max(1, Math.round(rr / 10));
+        for (let yy = -rr * b; yy <= rr * b; yy += st) for (let xx = -rr * b; xx <= rr * b; xx += st) {
+          const d = Math.hypot(xx, yy) / rr; if (d < a || d > b) continue;
+          const px = Math.round(x + xx), py = Math.round(y + yy); if (px < 0 || py < 0 || px >= w || py >= h) continue;
+          const i = py * w + px; l.push(L[i] / 2.55); A2.push(A[i]); B2.push(Bb[i]); ge += relief ? relief[i] : gm[i]; n++;
+        }
+        const ml = median(l), sd = l.length ? Math.sqrt(l.reduce((p, q) => p + (q - ml) * (q - ml), 0) / l.length) : 0;
+        return [ml / 100, median(A2) / 50, median(B2) / 50, sd / 50, n ? ge / n / (et * 4) : 0];
+      };
+      const zi = zone(0, 0.45), zr = zone(0.62, 0.88), zo = zone(1.15, 1.45);
+      let ct = 0, ctn = 0, de = 0;
+      for (let k = 0; k < 32; k++) {
+        const ca = Math.cos((k / 32) * Math.PI * 2), sa = Math.sin((k / 32) * Math.PI * 2);
+        const xi = Math.round(x + ca * rr * 0.75), yi = Math.round(y + sa * rr * 0.75), xo = Math.round(x + ca * rr * 1.25), yo = Math.round(y + sa * rr * 1.25);
+        if (xo < 0 || yo < 0 || xo >= w || yo >= h || xi < 0 || yi < 0 || xi >= w || yi >= h) continue;
+        const i = yi * w + xi, j = yo * w + xo, dl = (L[i] - L[j]) / 2.55, da = A[i] - A[j], db = Bb[i] - Bb[j], e = Math.sqrt(dl * dl + da * da + db * db);
+        ctn++; de += e; if (e > 9) ct++;
+      }
+      // relief pattern, rotation-free: per radial band, magnitudes of the first angular harmonics
+      const P = polarDesc(relief || gm, w, h, x, y, rr), rel = [];
+      for (let b = 0; b < 5; b++) for (let k = 1; k <= 8; k++) {
+        let re = 0, im = 0;
+        for (let i = b * 4; i < b * 4 + 4; i++) for (let j = 0; j < NA; j++) { const v = P[i * NA + j]; re += v * COS[k * NA + j]; im += v * SIN[k * NA + j]; }
+        rel.push(Math.hypot(re, im) / (4 * NA));
+      }
+      // 12-fold outline ripple (5-sheqel)
+      let a12 = 0, a9 = 0;
+      { const K = 48, ext = [];
+        for (let k = 0; k < K; k++) { const ca = Math.cos((k / K) * Math.PI * 2), sa = Math.sin((k / K) * Math.PI * 2); let bg2 = 0, bd = rr;
+          for (let d = rr * 0.9; d < rr * 1.12; d += 0.5) { const p1 = Math.round(y + sa * (d - 1)) * w + Math.round(x + ca * (d - 1)), p2 = Math.round(y + sa * (d + 1)) * w + Math.round(x + ca * (d + 1)); if (p1 < 0 || p2 < 0 || p1 >= N || p2 >= N) continue; const g = Math.abs(L[p1] - L[p2]); if (g > bg2) { bg2 = g; bd = d; } }
+          ext.push(bd); }
+        const m = ext.reduce((p, q) => p + q, 0) / K;
+        const amp = f => { let re = 0, im = 0; for (let k = 0; k < K; k++) { re += ext[k] * Math.cos((2 * Math.PI * f * k) / K); im += ext[k] * Math.sin((2 * Math.PI * f * k) / K); } return (2 * Math.hypot(re, im)) / K / m; };
+        a12 = amp(12) * 50; a9 = (amp(9) + amp(10) + amp(14)) / 3 * 50; }
+      c.r = rr;
+      return [t.s, ctn ? ct / ctn : 0, ctn ? de / ctn / 50 : 0, ...zi, ...zr, ...zo, zi[2] - zr[2], zi[2] - zo[2], zi[0] - zo[0], a12, a9, Math.min(3, rr / 60), ...rel];
+    };
     {
       const rim = (x, y, ra, rb) => {
         let best = 0, br = ra; const st = Math.max(1, Math.round(ra / 25));
@@ -402,6 +454,77 @@
       const broken = coins.length === 0 || rimA.some((v, i) => v < 0.4 && coins[i].r > Rt * 1.25) || rimA.filter(v => v < 0.45).length > coins.length * 0.3;
       messy = broken;
       for (let i = coins.length - 1; i >= 0; i--) if (rimA[i] < 0.4 && coins[i].r > Rt * 1.25) coins.splice(i, 1); // a 'coin' made of several coins
+      // ---- learned verifier: candidates from every source, scored by a small neural net (mlp.js) ----
+      const MLP = root.COIN_MLP;
+      if (opts.candidates || (MLP && messy)) {
+        relief = new Float32Array(N);
+        {
+          const g0 = new Float32Array(N);
+          for (let i = 0; i < N; i++) g0[i] = 0.299 * rgba[4 * i] + 0.587 * rgba[4 * i + 1] + 0.114 * rgba[4 * i + 2];
+          for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+            const i = y * w + x;
+            const gx = g0[i - w + 1] + 2 * g0[i + 1] + g0[i + w + 1] - g0[i - w - 1] - 2 * g0[i - 1] - g0[i + w - 1];
+            const gy = g0[i + w - 1] + 2 * g0[i + w] + g0[i + w + 1] - g0[i - w - 1] - 2 * g0[i - w] - g0[i - w + 1];
+            relief[i] = Math.sqrt(gx * gx + gy * gy);
+          }
+        }
+        const band = (ra, rb) => {
+          const f = Math.max(1, Math.floor(ra / 9)), W = Math.ceil(w / f), H = Math.ceil(h / f), acc = new Float32Array(W * H);
+          const st = Math.max(1, Math.round(f / 2));
+          for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+            const i = y * w + x; if (gm[i] < et) continue;
+            const gl = Math.hypot(SX[i], SY[i]); if (!gl) continue;
+            const dx = SX[i] / gl, dy = SY[i] / gl;
+            for (let r = ra; r <= rb; r += st) {
+              const wv = st / r;
+              let cx = Math.round((x + dx * r) / f), cy = Math.round((y + dy * r) / f);
+              if (cx >= 0 && cy >= 0 && cx < W && cy < H) acc[cy * W + cx] += wv;
+              cx = Math.round((x - dx * r) / f); cy = Math.round((y - dy * r) / f);
+              if (cx >= 0 && cy >= 0 && cx < W && cy < H) acc[cy * W + cx] += wv;
+            }
+          }
+          const as = boxBlur(acc, W, H, 1), am = filt(as, W, H, Math.max(1, Math.round((ra * 0.45) / f)), true, Float32Array);
+          const cand = [];
+          for (let i = 0; i < W * H; i++) if (as[i] > 0 && as[i] >= am[i]) cand.push(i);
+          cand.sort((a, b) => as[b] - as[a]);
+          const out = [];
+          for (const i of cand.slice(0, 250)) {
+            const x = (i % W) * f + f / 2, y = ((i / W) | 0) * f + f / 2;
+            if (out.some(c => Math.hypot(x - c.x, y - c.y) < Math.max(c.r, ra) * 0.5)) continue;
+            const t = rim(x, y, ra, rb);
+            if (t.s >= 0.35) out.push({ x, y, r: t.r, src: 1 });
+          }
+          return out;
+        };
+        let cands = coins.map(c => ({ x: c.x, y: c.y, r: c.r * 1.05, src: 0 }));
+        for (let ra = Math.max(7, Math.min(w, h) / 50); ra < Math.min(w, h) / 3; ra *= 1.3) cands = cands.concat(band(Math.round(ra), Math.round(ra * 1.5)));
+        // relative size: compared with the strongest-rimmed candidates
+        const feats = cands.map(c => coinFeatures(c, rim));
+        const strong = cands.filter((c, i) => feats[i][0] > 0.7).map(c => c.r);
+        const refR = strong.length ? median(strong) : median(cands.map(c => c.r));
+        feats.forEach((f, i) => { f.push(Math.log(cands[i].r / refR), cands[i].src); });
+        if (opts.candidates) return { candidates: cands.map((c, i) => ({ x: c.x, y: c.y, r: c.r, f: feats[i] })) };
+        // score with the net, keep confident coins, no coin inside another
+        const sc = cands.map((c, i) => ({ c, p: mlpForward(MLP, feats[i]) }));
+        sc.forEach(o => (o.pc = 1 - o.p[0]));
+        sc.sort((a, b) => b.pc - a.pc);
+        const pick = [];
+        for (const o of sc) {
+          if (o.pc < MLP.thr) break;
+          if (pick.some(q => Math.hypot(q.c.x - o.c.x, q.c.y - o.c.y) < Math.max(q.c.r, o.c.r) * 0.75)) continue;
+          pick.push(o);
+        }
+        // dominant size family (coins in one photo differ by at most ~1.6x)
+        if (pick.length >= 3) {
+          const rs = pick.map(o => o.c.r).sort((p, q) => p - q);
+          let bestN = 0, lo = rs[0];
+          for (const r of rs) { const n = rs.filter(v => v >= r && v <= r * 1.6).length; if (n > bestN) { bestN = n; lo = r; } }
+          for (let i = pick.length - 1; i >= 0; i--) if (pick[i].c.r < lo || pick[i].c.r > lo * 1.6) pick.splice(i, 1);
+        }
+        coins.length = 0;
+        for (const o of pick) coins.push({ x: o.c.x, y: o.c.y, r: o.c.r * 0.95, hough: true, mp: o.p });
+        messy = true; // still tell the user: busy photo, check the result
+      }
     }
     // better radius: walk rays out from the centre until leaving the coin (or entering a neighbour's half)
     for (const c of coins) {
