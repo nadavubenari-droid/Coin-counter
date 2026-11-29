@@ -19,8 +19,11 @@ let db = null;
 function openDB() {
   return new Promise(res => {
     try {
-      const r = indexedDB.open("coin-counter", 1);
-      r.onupgradeneeded = () => r.result.createObjectStore("photos", { keyPath: "id" });
+      const r = indexedDB.open("coin-counter", 2);
+      r.onupgradeneeded = () => {
+        if (!r.result.objectStoreNames.contains("photos")) r.result.createObjectStore("photos", { keyPath: "id" });
+        if (!r.result.objectStoreNames.contains("kv")) r.result.createObjectStore("kv");
+      };
       r.onsuccess = () => res(r.result);
       r.onerror = () => res(null);
     } catch { res(null); }
@@ -37,7 +40,7 @@ const dbDel = id => tx("readwrite", s => s.delete(id));
 const dbClear = () => tx("readwrite", s => s.clear());
 let lastChoice = {};
 try { lastChoice = JSON.parse(localStorage.getItem("cc-last") || "{}"); } catch {}
-const saveLast = () => { try { localStorage.setItem("cc-last", JSON.stringify(lastChoice)); } catch {} };
+const saveLast = () => { try { localStorage.setItem("cc-last", JSON.stringify(lastChoice)); } catch {} persistLearning(); };
 
 let photos = [];
 const urls = new Map();
@@ -94,7 +97,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=21");
+  worker = new Worker("worker.js?v=22");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -107,7 +110,7 @@ function learnCoins(list) {
   if (!list.length) return;
   myCoins = myCoins.concat(list).slice(-500);
   try { localStorage.setItem("cc-mine", JSON.stringify(myCoins)); } catch { myCoins = myCoins.slice(-200); try { localStorage.setItem("cc-mine", JSON.stringify(myCoins)); } catch {} }
-  showLearned();
+  showLearned(); persistLearning();
 }
 // coins the user labelled (or confirmed by picking a type) teach the engraving matcher
 let myRefs = [];
@@ -116,7 +119,76 @@ function learn(list) {
   if (!list.length) return;
   myRefs = myRefs.concat(list).slice(-80);
   try { localStorage.setItem("cc-refs", JSON.stringify(myRefs)); } catch { myRefs = myRefs.slice(-30); try { localStorage.setItem("cc-refs", JSON.stringify(myRefs)); } catch {} }
+  persistLearning();
 }
+/* ---------- keeping the learning safe: IndexedDB copy + automatic backup to a private GitHub gist ---------- */
+const GIST_FILE = "coin-counter-learning.json";
+const kvGet = k => new Promise(res => { if (!db) return res(null); try { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch { res(null); } });
+const kvPut = (k, v) => new Promise(res => { if (!db) return res(); try { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(v, k); t.oncomplete = t.onerror = () => res(); } catch { res(); } });
+const learningData = () => ({ v: 1, t: Date.now(), coins: myCoins, refs: myRefs, last: lastChoice });
+function mergeLearning(d) {
+  if (!d || typeof d !== "object") return false;
+  const before = myCoins.length + myRefs.length;
+  const keyC = m => m[0] + ":" + (m[1] || []).slice(0, 12).join(",");
+  const seen = new Set(myCoins.map(keyC));
+  for (const m of (Array.isArray(d.coins) ? d.coins : [])) if (Array.isArray(m) && Array.isArray(m[1]) && !seen.has(keyC(m))) { myCoins.push(m); seen.add(keyC(m)); }
+  const seenR = new Set(myRefs.map(m => m[1]));
+  for (const m of (Array.isArray(d.refs) ? d.refs : [])) if (Array.isArray(m) && typeof m[1] === "string" && !seenR.has(m[1])) { myRefs.push(m); seenR.add(m[1]); }
+  if (d.last && typeof d.last === "object") for (const k of Object.keys(d.last)) if (!lastChoice[k]) lastChoice[k] = d.last[k];
+  myCoins = myCoins.slice(-500); myRefs = myRefs.slice(-80);
+  try { localStorage.setItem("cc-mine", JSON.stringify(myCoins)); localStorage.setItem("cc-refs", JSON.stringify(myRefs)); localStorage.setItem("cc-last", JSON.stringify(lastChoice)); } catch {}
+  return myCoins.length + myRefs.length !== before;
+}
+let syncTimer = null, syncState = "";
+function persistLearning() {
+  kvPut("learning", learningData());
+  clearTimeout(syncTimer); syncTimer = setTimeout(pushGist, 3000);
+}
+const ghToken = () => { try { return localStorage.getItem("cc-gh-token") || ""; } catch { return ""; } };
+const ghHeaders = () => ({ Authorization: "Bearer " + ghToken(), Accept: "application/vnd.github+json", "Content-Type": "application/json" });
+function showSync(t) { syncState = t; const el = document.getElementById("syncState"); if (el) el.textContent = t; }
+async function findGist() {
+  let id = ""; try { id = localStorage.getItem("cc-gist") || ""; } catch {}
+  if (id) return id;
+  const r = await fetch("https://api.github.com/gists?per_page=100", { headers: ghHeaders() });
+  if (!r.ok) throw new Error(r.status);
+  const g = (await r.json()).find(x => x.files && x.files[GIST_FILE]);
+  if (g) { try { localStorage.setItem("cc-gist", g.id); } catch {} return g.id; }
+  return "";
+}
+async function pullGist() {
+  if (!ghToken()) return;
+  try {
+    const id = await findGist(); if (!id) return;
+    const r = await fetch("https://api.github.com/gists/" + id, { headers: ghHeaders(), cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const f = (await r.json()).files[GIST_FILE];
+    let txt = f && f.content;
+    if (f && f.truncated && f.raw_url) txt = await (await fetch(f.raw_url)).text();
+    if (txt && mergeLearning(JSON.parse(txt))) { showLearned(); kvPut("learning", learningData()); }
+    showSync("גיבוי לגיטהאב: מחובר ✓");
+  } catch (e) { showSync("גיבוי לגיטהאב: שגיאה בחיבור (" + (e.message || e) + ")"); }
+}
+async function pushGist() {
+  if (!ghToken()) return;
+  try {
+    const body = { files: { [GIST_FILE]: { content: JSON.stringify(learningData()) } } };
+    let id = await findGist(), r;
+    if (id) r = await fetch("https://api.github.com/gists/" + id, { method: "PATCH", headers: ghHeaders(), body: JSON.stringify(body) });
+    else { r = await fetch("https://api.github.com/gists", { method: "POST", headers: ghHeaders(), body: JSON.stringify({ ...body, public: false, description: "Coin-counter: instant learning backup" }) }); }
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json(); try { localStorage.setItem("cc-gist", j.id); } catch {}
+    showSync("גיבוי לגיטהאב: נשמר " + new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }) + " ✓");
+  } catch (e) { showSync("גיבוי לגיטהאב: לא נשמר (" + (e.message || e) + "), ינסה שוב בשמירה הבאה"); }
+}
+async function restoreLearning() {
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch {}
+  const d = await kvGet("learning");          // survives even if localStorage was wiped
+  if (d && mergeLearning(d)) showLearned();
+  await pullGist();                           // survives clearing the browser / a new phone
+  if (ghToken()) pushGist();
+}
+
 const runDetect = (data, w, h, tw, th) => new Promise((res, rej) => {
   const id = ++reqId; pending.set(id, { res, rej });
   getWorker().postMessage({ id, buf: data.buffer, w, h, tw: tw || w, th: th || h, extra: myRefs, mine: myCoins }, [data.buffer]);
@@ -524,15 +596,25 @@ $("resetLearn").onclick = () => {
   if (!confirm("למחוק את כל מה שהאפליקציה למדה מהתיקונים שלך בטלפון הזה?")) return;
   myCoins = []; myRefs = [];
   try { localStorage.removeItem("cc-mine"); localStorage.removeItem("cc-refs"); } catch {}
+  kvPut("learning", learningData()); if (ghToken()) pushGist();
   showLearned(); toast("הלמידה האישית אופסה");
 };
 showLearned();
+$("ghSetup").onclick = async () => {
+  const cur = ghToken();
+  const t = prompt(cur ? "הטוקן שמור. כדי להחליף, הדביקו טוקן חדש (או השאירו ריק כדי לנתק):" : "הדביקו טוקן של GitHub עם הרשאת gist בלבד:", "");
+  if (t === null) return;
+  try { if (t.trim()) localStorage.setItem("cc-gh-token", t.trim()); else { localStorage.removeItem("cc-gh-token"); localStorage.removeItem("cc-gist"); showSync("גיבוי לגיטהאב: כבוי"); return; } } catch {}
+  showSync("גיבוי לגיטהאב: מתחבר…"); await pullGist(); await pushGist(); showLearned();
+};
 
 /* ---------- start ---------- */
 (async () => {
   db = await openDB();
   photos = ((await dbAll()) || []).sort((a, b) => a.t - b.t);
   renderHome();
+  showSync(ghToken() ? "גיבוי לגיטהאב: מתחבר…" : "גיבוי לגיטהאב: כבוי (הלמידה נשמרת בטלפון)");
+  restoreLearning();
   // which detector is active? (trained model if model/coins.onnx exists)
   const id = ++reqId;
   pending.set(id, { res: r => { $("engine").textContent = r && r.model ? "מנוע זיהוי: מודל מאומן ✓" : "מנוע זיהוי: בסיסי (עוד אין מודל מאומן)"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: בסיסי"; } });

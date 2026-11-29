@@ -1,10 +1,11 @@
-const V = "cc-v21";
-const FILES = ["./", "index.html", "app.js?v=21", "detect.js?v=21", "refs.js?v=21", "mlp.js?v=21", "gbt.js?v=21", "worker.js?v=21", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
+const V = "cc-v22";
+const FILES = ["./", "index.html", "app.js?v=22", "detect.js?v=22", "refs.js?v=22", "mlp.js?v=22", "gbt.js?v=22", "worker.js?v=22", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 // network first, bypassing the HTTP cache, so updates show up right away; cache is the offline fallback
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
+  if (new URL(e.request.url).hostname === "api.github.com") return; // backup traffic: never cached
   const same = new URL(e.request.url).origin === location.origin;
   e.respondWith(fetch(same ? new Request(e.request, { cache: "no-cache" }) : e.request).then(r => {
     if (r.ok && (same || e.request.url.includes("fonts.g") || e.request.url.includes("onnxruntime-web"))) { const cp = r.clone(); caches.open(V).then(c => c.put(e.request, cp)); }
