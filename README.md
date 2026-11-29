@@ -4,4 +4,4 @@
 
 - הזיהוי רץ כולו על הטלפון (ראייה ממוחשבת ב־JavaScript, בלי AI ובלי שרת), חינם וללא הגבלה, ועובד גם בלי אינטרנט אחרי הטעינה הראשונה.
 - הנתונים נשמרים בדפדפן (IndexedDB).
-- פתיחה: https://nadavubenari-droid.github.io/coin-counter/
+- פתיחה: https://nadavubenari-droid.github.io/Coin-counter/
