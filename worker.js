@@ -1,4 +1,4 @@
-importScripts("refs.js?v=35", "mlp.js?v=35", "gbt.js?v=35", "detect.js?v=35");
+importScripts("refs.js?v=36", "mlp.js?v=36", "gbt.js?v=36", "detect.js?v=36");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -28,9 +28,16 @@ async function goldExpert(sess, res, crops) {
   if (!idx.length) return res;
   const batch = []; for (const i of idx) { let c = crops[i]; for (let k = 0; k < 4; k++) { batch.push(c); c = rot90(c); } }
   const P = await classify(sess, batch);
+  // size is evidence too (½ = 26 mm, 10 ag = 22 mm): the photo's scale from all coins, when they agree on one
+  const ks = res.coins.filter(c => MM[c.d]).map(c => c.r / MM[c.d]).sort((a, b) => a - b);
+  let s = ks.length >= 3 ? ks[ks.length >> 1] : 0;
+  if (s && ks.filter(v => Math.abs(v / s - 1) < 0.06).length < ks.length * 0.6) s = 0;
   idx.forEach((i, q) => {
-    let a = 0; for (let k = 0; k < 4; k++) a += P[q * 4 + k][0] / 4; // P(10 ag)
-    const c = res.coins[i]; c.gold = +a.toFixed(3);
+    let a = 0; for (let k = 0; k < 4; k++) a += P[q * 4 + k][0] / 4; // P(10 ag) from the engraving
+    const c = res.coins[i];
+    let z = Math.log(Math.max(a, 1e-4) / Math.max(1 - a, 1e-4));
+    if (s) { const mm = c.r / s; z += 25 * (Math.abs(Math.log(mm / 26)) - Math.abs(Math.log(mm / 22))); }
+    a = 1 / (1 + Math.exp(-z)); c.gold = +a.toFixed(3);
     const d = a >= 0.75 ? "0.1" : a <= 0.25 ? "0.5" : null;
     if (d && d !== c.d) { c.d = d; c.cls = "G"; c.byGold = true; }
   });
