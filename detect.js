@@ -111,30 +111,79 @@
       const lab = toLab(R[i], G[i], B[i]); L[i] = lab[0] * 2.55; A[i] = lab[1]; Bb[i] = lab[2];
       gray[i] = 0.299 * R[i] + 0.587 * G[i] + 0.114 * B[i];
     }
-    // background colour from the border
+    // background: global guess from the border, then a smooth local model (handles uneven light, glare, vignetting)
     const bw = Math.max(4, Math.round(Math.min(w, h) * 0.01)), bl = [], ba = [], bb = [];
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       if (x >= bw && x < w - bw && y >= bw && y < h - bw) continue;
       if ((x + y) % 3) continue;
       const i = y * w + x; bl.push(L[i]); ba.push(A[i]); bb.push(Bb[i]);
     }
-    const bgL = median(bl), bgA = median(ba), bgB = median(bb);
+    const BG = [median(bl), median(ba), median(bb)];
     const d8 = new Uint8Array(N);
-    for (let i = 0; i < N; i++) {
-      const dl = L[i] - bgL, da = A[i] - bgA, db = Bb[i] - bgB;
-      d8[i] = Math.min(255, Math.sqrt(dl * dl + da * da + db * db) * 2);
+    const distTo = (gl, ga, gb) => {
+      for (let i = 0; i < N; i++) {
+        let dl = L[i] - gl(i); const da = A[i] - ga(i), db = Bb[i] - gb(i);
+        if (dl < 0 && da * da + db * db < 36) dl *= 0.55; // smooth darkening with no colour change = shadow
+        d8[i] = Math.min(255, Math.sqrt(dl * dl + 1.6 * (da * da + db * db)) * 2);
+      }
+    };
+    distTo(() => BG[0], () => BG[1], () => BG[2]);
+    let t0 = Math.max(18, otsu(d8));
+    // local model on a coarse grid, using pixels that look like background
+    const GX = 16, GY = Math.max(6, Math.round(16 * h / w)), cw = w / GX, ch = h / GY;
+    const grid = [[], [], []], have = [];
+    for (let gy = 0; gy < GY; gy++) for (let gx = 0; gx < GX; gx++) {
+      const sl = [], sa = [], sb = [];
+      const x0 = Math.floor(gx * cw), x1 = Math.floor((gx + 1) * cw), y0 = Math.floor(gy * ch), y1 = Math.floor((gy + 1) * ch);
+      for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
+        const i = y * w + x; if (d8[i] <= t0 * 0.8) { sl.push(L[i]); sa.push(A[i]); sb.push(Bb[i]); }
+      }
+      let ok = sl.length > ((x1 - x0) * (y1 - y0)) / 4 * 0.12;
+      if (!ok) { // smooth cell (glare, shading) with no texture: it is background too
+        const al = [], aa = [], ab = [];
+        for (let y = y0; y < y1; y += 3) for (let x = x0; x < x1; x += 3) { const i = y * w + x; al.push(L[i]); aa.push(A[i]); ab.push(Bb[i]); }
+        const so = Float64Array.from(al).sort(), iqr = so[(so.length * 0.85) | 0] - so[(so.length * 0.15) | 0];
+        if (iqr < 14) { ok = true; sl.push(...al); sa.push(...aa); sb.push(...ab); }
+      }
+      have.push(ok); grid[0].push(ok ? median(sl) : 0); grid[1].push(ok ? median(sa) : 0); grid[2].push(ok ? median(sb) : 0);
     }
-    const t = Math.max(18, otsu(d8));
+    if (have.some(Boolean)) {
+      // fill missing cells from nearest known cells
+      for (let c = 0; c < 3; c++) {
+        const g = grid[c];
+        for (let i = 0; i < g.length; i++) if (!have[i]) {
+          const gx = i % GX, gy = (i / GX) | 0; let sw = 0, sv = 0;
+          for (let j = 0; j < g.length; j++) if (have[j]) {
+            const dd = (j % GX - gx) ** 2 + (((j / GX) | 0) - gy) ** 2, wt = 1 / (dd * dd);
+            sw += wt; sv += wt * g[j];
+          }
+          g[i] = sv / sw;
+        }
+      }
+      const samp = c => i => {
+        const x = (i % w) / cw - 0.5, y = ((i / w) | 0) / ch - 0.5;
+        const x0 = Math.max(0, Math.min(GX - 1, Math.floor(x))), y0 = Math.max(0, Math.min(GY - 1, Math.floor(y)));
+        const x1 = Math.min(GX - 1, x0 + 1), y1 = Math.min(GY - 1, y0 + 1);
+        const fx = Math.max(0, Math.min(1, x - x0)), fy = Math.max(0, Math.min(1, y - y0)), g = grid[c];
+        return (g[y0 * GX + x0] * (1 - fx) + g[y0 * GX + x1] * fx) * (1 - fy) + (g[y1 * GX + x0] * (1 - fx) + g[y1 * GX + x1] * fx) * fy;
+      };
+      distTo(samp(0), samp(1), samp(2));
+    }
+    const t = Math.max(16, otsu(d8));
     let mask = new Uint8Array(N);
     for (let i = 0; i < N; i++) mask[i] = d8[i] > t ? 1 : 0;
     // edges (Sobel on gray)
-    const edge = new Uint8Array(N);
+    const edge = new Uint8Array(N), gm = new Float32Array(N), gh = new Uint32Array(1024);
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
       const gx = gray[i - w + 1] + 2 * gray[i + 1] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - 1] - gray[i + w - 1];
       const gy = gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1];
-      if (Math.abs(gx) + Math.abs(gy) > 90) edge[i] = 1;
+      gm[i] = Math.abs(gx) + Math.abs(gy); gh[Math.min(1023, gm[i] | 0)]++;
     }
+    let acc = 0, p97 = 1023;
+    for (let v = 0; v < 1024; v++) { acc += gh[v]; if (acc > N * 0.97) { p97 = v; break; } }
+    const et = Math.max(60, Math.min(160, p97 * 0.45));
+    for (let i = 0; i < N; i++) if (gm[i] > et) edge[i] = 1;
     const s = Math.min(w, h) / 600; // scale morphology to image size
     const ed = filt(edge, w, h, Math.max(1, Math.round(2 * s)), true, Uint8Array);
     for (let i = 0; i < N; i++) mask[i] |= ed[i];
@@ -172,7 +221,8 @@
     }
     if (!rads.length) return { coins: [], uncertain: false, failed: fg > N * 0.9 };
     const rmax = Math.max(...rads);
-    const Rt = median(rads.filter(r => r > 0.45 * rmax));
+    const mr = median(rads.filter(r => r > 3));
+    const Rt = median(rads.filter(r => r >= 0.6 * mr && r <= 2.5 * mr));
     const mf = filt(dt, w, h, Math.max(1, Math.round(Rt * 0.4)), true, Float32Array);
     const cand = [];
     for (let i = 0; i < N; i++) if (dt[i] > Rt * 0.5 && dt[i] >= mf[i] - 1e-3) cand.push(i);
@@ -180,32 +230,99 @@
     const coins = [];
     for (const i of cand) {
       const x = i % w, y = (i / w) | 0, r = dt[i];
+      if (r > Rt * 1.9) continue;
       let ok = true;
       for (const c of coins) if (Math.hypot(x - c.x, y - c.y) < Math.max(r, c.r) * 1.1) { ok = false; break; }
       if (ok) coins.push({ x, y, r });
     }
+    // better radius: walk rays out from the centre until leaving the coin (or entering a neighbour's half)
+    for (const c of coins) {
+      const ex = [];
+      for (let k = 0; k < 24; k++) {
+        const ang = (k / 24) * Math.PI * 2, dx = Math.cos(ang), dy = Math.sin(ang);
+        let d = c.r * 0.6;
+        for (; d < c.r * 2.2; d += 0.75) {
+          const px = Math.round(c.x + dx * d), py = Math.round(c.y + dy * d);
+          if (px < 0 || py < 0 || px >= w || py >= h || !mask[py * w + px]) break;
+          let near = false;
+          for (const o of coins) if (o !== c && Math.hypot(px - o.x, py - o.y) * c.r < d * o.r) { near = true; break; }
+          if (near) { d = -1; break; }
+        }
+        if (d > 0) ex.push(d);
+      }
+      if (ex.length >= 6) { const so = ex.slice().sort((p, q) => p - q); c.rr = so[Math.floor(so.length * 0.3)]; } else c.rr = c.r * 1.05;
+    }
+    // refine centre + radius: strongest brightness edge along each ray, then a robust circle fit
+    const gAt = (x, y) => { const px = Math.max(0, Math.min(w - 1, Math.round(x))), py = Math.max(0, Math.min(h - 1, Math.round(y))); return gray[py * w + px]; };
+    for (const c of coins) {
+      const pts = [];
+      for (let k = 0; k < 32; k++) {
+        const ang = (k / 32) * Math.PI * 2, dx = Math.cos(ang), dy = Math.sin(ang);
+        let best = 0, bd = -1;
+        for (let d = c.rr * 0.6; d < c.rr * 1.35; d += 0.7) {
+          const g = Math.abs(gAt(c.x + dx * (d + 1.5), c.y + dy * (d + 1.5)) - gAt(c.x + dx * (d - 1.5), c.y + dy * (d - 1.5)));
+          if (g > best) { best = g; bd = d; }
+        }
+        if (bd > 0 && best > 6) pts.push([c.x + dx * bd, c.y + dy * bd]);
+      }
+      if (pts.length < 12) continue;
+      let fit = null, use = pts;
+      for (let it = 0; it < 3; it++) {
+        // Kasa algebraic circle fit
+        let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, sz = 0; const n = use.length;
+        for (const [x, y] of use) { const z = x * x + y * y; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; sxz += x * z; syz += y * z; sz += z; }
+        const M = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], v = [sxz, syz, sz];
+        const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        const D0 = det(M); if (Math.abs(D0) < 1e-9) break;
+        const col = (j) => M.map((row, i) => row.map((val, k) => (k === j ? v[i] : val)));
+        const A = det(col(0)) / D0, B = det(col(1)) / D0, C = det(col(2)) / D0;
+        const cx = A / 2, cy = B / 2, r = Math.sqrt(C + cx * cx + cy * cy);
+        if (!isFinite(r)) break;
+        fit = { cx, cy, r };
+        const res = pts.map(p => Math.abs(Math.hypot(p[0] - cx, p[1] - cy) - r)), mr = median(res);
+        use = pts.filter((p, i) => res[i] <= Math.max(1.5, mr * 2));
+        if (use.length < 10) break;
+      }
+      if (fit && fit.r > c.rr * 0.85 && fit.r < c.rr * 1.2 && Math.hypot(fit.cx - c.x, fit.cy - c.y) < c.rr * 0.3) {
+        c.x = fit.cx; c.y = fit.cy; c.fr = fit.r;
+      }
+    }
     // colour features
     for (const c of coins) {
-      const inn = [], ring = [], st = Math.max(1, Math.round(c.r / 12));
-      for (let yy = -c.r; yy <= c.r; yy += st) for (let xx = -c.r; xx <= c.r; xx += st) {
+      const inn = [], ring = [], st = Math.max(1, Math.round(c.rr / 12));
+      for (let yy = -c.rr; yy <= c.rr; yy += st) for (let xx = -c.rr; xx <= c.rr; xx += st) {
         const px = Math.round(c.x + xx), py = Math.round(c.y + yy);
         if (px < 0 || py < 0 || px >= w || py >= h) continue;
-        const dd = Math.hypot(xx, yy) / c.r, i = py * w + px;
-        if (dd < 0.5) inn.push(Bb[i]); else if (dd > 0.78 && dd < 0.95) ring.push(Bb[i]);
+        const dd = Math.hypot(xx, yy) / c.rr, i = py * w + px;
+        if (dd < 0.45) inn.push(Bb[i]); else if (dd > 0.66 && dd < 0.86) ring.push(Bb[i]);
       }
-      c.bIn = median(inn); c.bRing = median(ring);
-      c.cls = c.bRing < 8 && c.bIn - c.bRing > 9 ? "B" : (c.bIn + c.bRing) / 2 > 19 ? "G" : "S";
+      c.bIn = median(inn); c.bRing = median(ring); c.bm = (c.bIn + c.bRing) / 2;
+    }
+    // white balance: if the coins split into a yellow group and a grey group, the gap tells us where gold starts;
+    // otherwise fall back to the background's colour cast (when the surface looks roughly neutral)
+    let off = 0, gth = 19;
+    const ms = coins.map(c => c.bIn).sort((p, q) => p - q);
+    let gap = 0, gi = -1;
+    for (let i = 1; i < ms.length; i++) if (ms[i] - ms[i - 1] > gap) { gap = ms[i] - ms[i - 1]; gi = i; }
+    if (gap > 12 && gi > 0) {
+      gth = (ms[gi] + ms[gi - 1]) / 2;
+      off = median(ms.slice(0, gi));
+    } else if (Math.abs(BG[1]) < 12 && Math.abs(BG[2]) < 14) { off = BG[2] * 0.7; gth = 19 + off; }
+    for (const c of coins) {
+      c.cls = c.bIn > gth ? "G" : c.bIn - c.bRing > 8 && c.bRing - off < 8 ? "B" : "S";
     }
     // size: find px-per-mm scale that best explains all radii given colour classes
-    const rs = coins.map(c => c.r);
+    const rs = coins.map(c => c.rr);
     const lo = Math.min(...rs) / 15, hi = Math.max(...rs) / 8;
     const costs = [];
-    for (let k = 0; k <= 300; k++) {
-      const sc = lo * Math.pow(hi / lo, k / 300);
-      let cost = 0;
+    const grads = coins.length >= 8 ? [-0.4, -0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3, 0.4] : [0];
+    for (const gq of grads) for (let k = 0; k <= 240; k++) {
+      const sc = lo * Math.pow(hi / lo, k / 240);
+      let cost = Math.abs(gq) * 0.02 * coins.length;
       const lab = coins.map(c => {
+        const sl = sc * (1 + gq * (c.y / h - 0.5));
         let best = 1e9, bd = null;
-        for (const d of ALLOWED[c.cls]) { const e = Math.abs(Math.log(c.r / (sc * MM[d] / 2))); if (e < best) { best = e; bd = d; } }
+        for (const d of ALLOWED[c.cls]) { const e = Math.abs(Math.log(c.rr / (sl * MM[d] / 2))); if (e < best) { best = e; bd = d; } }
         cost += best; return bd;
       });
       costs.push({ cost, lab: lab.join(","), arr: lab });
@@ -215,8 +332,8 @@
     coins.forEach((c, i) => (c.d = best.arr[i]));
     const tol = 0.012 * coins.length + 0.01;
     const uncertain = costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) || coins.every(c => c.cls === "S") || coins.every(c => c.cls === "G");
-    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing })), uncertain };
+    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing })), uncertain };
   }
   root.detectCoins = detectCoins;
   if (typeof module !== "undefined") module.exports = { detectCoins };
-})(typeof self !== "undefined" ? self : this);
+})(typeof self !== "undefined" ? self : globalThis);

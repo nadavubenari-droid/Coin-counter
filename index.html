@@ -49,7 +49,7 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .photo{position:relative;width:fit-content;max-width:100%;margin:0 auto;line-height:0;border-radius:10px;overflow:hidden;touch-action:manipulation}
 .photo img{display:block;max-width:100%;max-height:62vh;width:auto;height:auto}
 .mk{position:absolute;transform:translate(50%,-50%);border-radius:50%;border:3px solid #fff;display:grid;place-items:center;font:400 15px/1 "Secular One",sans-serif;color:#fff;text-shadow:0 1px 3px #000;box-shadow:0 0 0 2px #0007;padding:0;min-height:0;background:transparent}
-.mk span{background:#000a;border-radius:9px;padding:3px 6px}
+.mk span{background:#000a;border-radius:8px;padding:2px 4px;font-size:12px}
 .mk.g{border-color:#f2c650}.mk.s{border-color:#fff}.mk.b{border-color:#5fd0ff}
 .pop{position:absolute;z-index:3;background:#fff;color:#16181b;border-radius:14px;padding:8px;display:grid;grid-template-columns:repeat(3,auto);gap:6px;box-shadow:0 8px 24px #000a;line-height:1.3}
 .pop button{min-height:44px;padding:0 10px;border-color:#ddd;background:#f6f6f3;color:#16181b;font-size:15px}
@@ -80,8 +80,22 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .rl .v{font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 .tot{display:flex;justify-content:space-between;align-items:baseline;padding-top:14px;gap:10px;flex-wrap:wrap}
 .tot .amt{font:400 44px/1 "Secular One",sans-serif;color:#8a6512;white-space:nowrap}
-.thumbs{display:flex;gap:6px;flex-wrap:wrap;margin-top:16px}
-.thumbs img{width:64px;height:64px;object-fit:cover;border-radius:8px}
+.anh{font:400 22px "Secular One",sans-serif;margin:28px 0 2px}
+.anp{color:#5d646b;font-size:15px;margin:0 0 10px}
+.anb{margin-top:14px}
+.anhd{display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.anhd span{color:#5d646b;font-size:15px;flex:1}
+.anhd button{min-height:38px;font-size:15px;padding:0 12px;background:#f3f2ee;color:#16181b;border-color:#ddd}
+.ansc{overflow:auto;border-radius:12px;background:#111;max-height:80vh}
+.anw{position:relative;width:100%;line-height:0}
+.anw.big{width:240%}
+.anw img{width:100%;display:block}
+.ac{position:absolute;transform:translate(50%,-50%);aspect-ratio:1;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #0008}
+.ac.g{border-color:#ffd25e}.ac.b{border-color:#5fd0ff}
+.al{position:absolute;transform:translate(50%,2px);background:#000c;color:#fff;border-radius:6px;padding:2px 5px;font:600 11px/1.15 Assistant,sans-serif;white-space:nowrap;text-align:center;pointer-events:none}
+.al b{display:block;font:400 13px/1.1 "Secular One",sans-serif;color:#ffd25e}
+.anw.big .al{font-size:13px}.anw.big .al b{font-size:16px}
+@media print{.ansc{max-height:none;overflow:visible}.anb{break-inside:avoid}}
 .ic{display:grid;place-items:center;font:400 18px "Secular One",sans-serif;color:#3a2a08}
 .c01{background:radial-gradient(circle at 35% 30%,#f0c46a,#b17a22 70%)}
 .c05{background:radial-gradient(circle at 35% 30%,#f7da82,#b98f2c 72%)}
@@ -108,7 +122,7 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
     <div class="sub" id="hSub">עוד לא צולמו מטבעות</div>
     <div class="row">
       <label class="btn pri big"><input type="file" accept="image/*" capture="environment" class="pick">📷 צלם מטבעות</label>
-      <label class="btn"><input type="file" accept="image/*" class="pick">מהגלריה</label>
+      <label class="btn big"><input type="file" accept="image/*" multiple class="pick">🖼️ מהגלריה</label>
     </div>
     <p class="tip">לתוצאה הכי טובה: מטבעות בשכבה אחת, בלי ערימות, על משטח בצבע שונה מהמטבעות (מגבת כהה מצוינת), מצלמים מלמעלה.</p>
   </div>
@@ -124,7 +138,7 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
       <img id="rImg" alt="תמונת המטבעות">
       <div id="marks"></div>
       <div class="pop hide" id="pop"></div>
-      <div class="busy hide" id="busy"><div style="text-align:center"><div class="spin"></div>מזהה מטבעות…</div></div>
+      <div class="busy hide" id="busy"><div style="text-align:center"><div class="spin"></div><span id="busyTxt">מזהה מטבעות…</span></div></div>
     </div>
   </div>
   <div class="typebar">
@@ -134,6 +148,7 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
   <div class="warn hide" id="warn"></div>
   <div class="pt"><div><b id="rCnt">0</b> מטבעות</div><div class="amt" id="rAmt">0.00 ₪</div></div>
   <div class="bd" id="rBd"></div>
+  <button type="button" id="rAll" class="hide" style="margin-top:12px;width:100%">שמור את כל התמונות שנבחרו בלי בדיקה</button>
   <p class="hint">הקישו על מטבע מסומן כדי לשנות או למחוק אותו. הקישו על מטבע שלא סומן כדי להוסיף אותו.</p>
 </section>
 
@@ -145,6 +160,7 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 
 <div class="foot" id="fHome"><button id="newCount">ספירה חדשה</button><button class="pri" id="mkReport" disabled>הפק דוח</button></div>
 <div class="foot hide" id="fReview"><button id="rCancel">ביטול</button><button id="rUndo" disabled>בטל פעולה</button><button class="pri" id="rSave">שמור</button></div>
+
 <div class="foot hide" id="fReport"><button id="pBack">חזרה</button><button id="pShare">שתף</button><button class="pri" id="pPrint">הדפס</button></div>
 
 <script src="app.js"></script>
