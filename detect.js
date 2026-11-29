@@ -645,6 +645,24 @@
       const a = coins[i];
       for (let j = 0; j < i; j++) { const b = coins[j]; if (Math.hypot(a.x - b.x, a.y - b.y) < Math.max(a.fr || a.rr, b.fr || b.rr) * 0.6) { if ((a.gp || 0) > (b.gp || 0)) coins[j] = a; coins.splice(i, 1); break; } }
     }
+    // a coin is a solid disc: no "coin" can sit inside another one, and the coins of one photo are of
+    // similar size (largest/smallest real ratio is 26/18 mm, plus some perspective)
+    {
+      const R = c => c.fr || c.rr;
+      coins.sort((a, b) => R(b) - R(a));
+      const keep = [];
+      for (const c of coins) {
+        if (keep.some(b => Math.hypot(c.x - b.x, c.y - b.y) + 0.4 * R(c) < R(b) && R(c) < 0.8 * R(b))) continue;
+        keep.push(c);
+      }
+      if (keep.length >= 2) {
+        const rs = keep.map(R);
+        let best = -1, lo = rs[rs.length - 1];
+        for (const r of rs) { const s2 = rs.filter(v => v >= r && v <= r * 1.7).reduce((p, v) => p + v * v, 0); if (s2 > best) { best = s2; lo = r; } }
+        for (let i = keep.length - 1; i >= 0; i--) if (R(keep[i]) < lo * 0.999 || R(keep[i]) > lo * 1.7) keep.splice(i, 1);
+      }
+      coins.length = 0; coins.push(...keep);
+    }
     // shape: 5-sheqel coins are 12-sided — look for a 12-fold ripple in the outline (rotation-free, via DFT)
     for (const c of coins) {
       const R0 = c.fr || c.rr, K = 96, prof = [];
