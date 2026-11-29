@@ -325,27 +325,23 @@
     }
     // colour features
     for (const c of coins) {
-      const inn = [], ring = [], st = Math.max(1, Math.round(c.rr / 12));
+      const inn = [], ring = [], innA = [], innL = [], ringL = [], st = Math.max(1, Math.round(c.rr / 12));
       for (let yy = -c.rr; yy <= c.rr; yy += st) for (let xx = -c.rr; xx <= c.rr; xx += st) {
         const px = Math.round(c.x + xx), py = Math.round(c.y + yy);
         if (px < 0 || py < 0 || px >= w || py >= h) continue;
         const dd = Math.hypot(xx, yy) / c.rr, i = py * w + px;
-        if (dd < 0.45) inn.push(Bb[i]); else if (dd > 0.66 && dd < 0.86) ring.push(Bb[i]);
+        if (dd < 0.45) { inn.push(Bb[i]); innA.push(A[i]); innL.push(L[i]); } else if (dd > 0.66 && dd < 0.86) { ring.push(Bb[i]); ringL.push(L[i]); }
       }
-      c.bIn = median(inn); c.bRing = median(ring); c.bm = (c.bIn + c.bRing) / 2;
+      c.bIn = median(inn); c.bRing = median(ring); c.aIn = median(innA); c.LIn = median(innL) / 2.55; c.LRing = median(ringL) / 2.55; c.bm = (c.bIn + c.bRing) / 2;
     }
-    // white balance: if the coins split into a yellow group and a grey group, the gap tells us where gold starts;
-    // otherwise fall back to the background's colour cast (when the surface looks roughly neutral)
-    let off = 0, gth = 19;
-    const ms = coins.map(c => c.bIn).sort((p, q) => p - q);
-    let gap = 0, gi = -1;
-    for (let i = 1; i < ms.length; i++) if (ms[i] - ms[i - 1] > gap) { gap = ms[i] - ms[i - 1]; gi = i; }
-    if (gap > 12 && gi > 0) {
-      gth = (ms[gi] + ms[gi - 1]) / 2;
-      off = median(ms.slice(0, gi));
-    } else if (Math.abs(BG[1]) < 12 && Math.abs(BG[2]) < 14) { off = BG[2] * 0.7; gth = 19 + off; }
+    // gold vs silver. Phones white-balance, so silver comes out near-neutral and brass (even worn, dull or dark)
+    // keeps a clear yellow hue. Correct for the surface's cast only when the surface itself looks neutral.
+    const off = Math.abs(BG[1]) < 10 && Math.abs(BG[2]) < 12 ? BG[2] * 0.6 : 0;
     for (const c of coins) {
-      c.cls = (c.bIn - c.bRing > 8 && c.bRing - off < 8) || (c.bIn - c.bRing > 12 && c.bRing < c.bIn * 0.58) ? "B" : c.bIn > gth ? "G" : "S";
+      const b = c.bIn - off, hue = Math.atan2(b, c.aIn) * 180 / Math.PI, ring = c.bRing - off;
+      const twoTone = (c.bIn - c.bRing > 8 && ring < 8) || (c.rr >= 22 && c.bIn - c.bRing > 12 && c.bRing < c.bIn * 0.58);
+      const gold = b > 30 || (b > 11 && hue > 62);
+      c.cls = twoTone ? "B" : gold ? "G" : "S";
     }
     // size: find px-per-mm scale that best explains all radii given colour classes
     const rs = coins.map(c => c.rr);
@@ -368,7 +364,7 @@
     coins.forEach((c, i) => (c.d = best.arr[i]));
     const tol = 0.012 * coins.length + 0.01;
     const uncertain = costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12)) || coins.every(c => c.cls === "G");
-    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12 })), uncertain };
+    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12 })), uncertain };
   }
   root.detectCoins = detectCoins;
   if (typeof module !== "undefined") module.exports = { detectCoins };
