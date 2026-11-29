@@ -61,6 +61,9 @@ function toast(t) {
   document.body.append(el); setTimeout(() => el.remove(), 2400);
 }
 
+// a photo being analysed shows right away as a skeleton card (its own picture, shimmering), replaced by the result
+let pendingCards = [];
+const skels = () => pendingCards.map(q => `<div class="card skel" aria-busy="true"><div class="sk-img">${q.url ? `<img src="${q.url}" alt="">` : ""}<i class="sk-scan"></i></div><div><div class="sk-line w40"></div><div class="sk-line w70"></div><div class="sk-line w55"></div><div class="sk-txt">${esc(q.txt || "מזהה מטבעות…")}</div></div><div></div></div>`).join("");
 function renderHome() {
   const all = photos.flatMap(p => p.coins);
   $("hAmt").textContent = money(sumA(all));
@@ -72,7 +75,19 @@ function renderHome() {
     const lines = D.filter(d => n[d.k]).map(d => `${n[d.k]} × ${d.n}`).join(" · ") || "אין מטבעות";
     return `<div class="card"><img src="${urlOf(p)}" alt=""><div><b>${money(sumA(p.coins))}</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} מטבעות<br>${esc(lines)}</div>${p.check ? `<span class="chk">⚠ בדקו את סוג המטבעות</span>` : ""}</div>
     <div class="acts"><button type="button" data-ed="${p.id}">ערוך</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
-  }).join("") : `<div class="empty">התמונות שתצלמו יופיעו כאן, והסכום יתעדכן אחרי כל תמונה.</div>`;
+  }).join("") + skels()
+    : (pendingCards.length ? skels() : `<div class="empty">התמונות שתצלמו יופיעו כאן, והסכום יתעדכן אחרי כל תמונה.</div>`);
+  if (pendingCards.length) $("hSub").textContent += ` · מזהה ${pendingCards.length}…`;
+}
+function addPending(blob, txt) { const q = { id: Math.random().toString(36).slice(2), url: blob ? URL.createObjectURL(blob) : "", txt }; pendingCards.push(q); renderHome(); return q; }
+function donePending(q) { pendingCards = pendingCards.filter(x => x !== q); if (q.url) setTimeout(() => URL.revokeObjectURL(q.url), 5000); renderHome(); }
+let homeJobs = Promise.resolve();
+function analyseInBackground(blob, forced, txt) {
+  const q = addPending(blob, txt);
+  homeJobs = homeJobs.then(async () => {
+    try { const o = await analyzeFile(blob, forced); const coins = await savePhoto(o); donePending(q); toast(`נוסף: ${coins.length} מטבעות, ${money(sumA(coins))}`); }
+    catch { donePending(q); toast("לא הצלחתי לזהות את התמונה"); }
+  });
 }
 $("list").addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -97,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=39");
+  worker = new Worker("worker.js?v=40");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -280,20 +295,12 @@ async function nextInQueue(first) {
 function finishQueue() { queue = []; qTotal = 0; cur = null; history.back(); }
 $("galPick").addEventListener("change", async e => {
   const files = [...(e.target.files || [])]; e.target.value = "";
-  if (!files.length) return;
-  let i = 0, n = 0;
-  const tt = document.createElement("div"); tt.className = "toast"; document.body.append(tt);
-  for (const f of files) {
-    i++; tt.textContent = `מעבד תמונה ${i} מתוך ${files.length}…`;
-    try { const o = await analyzeFile(f); await savePhoto(o); n++; renderHome(); } catch {}
-  }
-  tt.remove(); toast(`נוספו ${n} תמונות`); renderHome();
+  files.forEach((f, i) => analyseInBackground(f, null, files.length > 1 ? `מזהה מטבעות… (${i + 1} מתוך ${files.length})` : ""));
 });
 // fallback when the in-page camera is unavailable: phone camera app, photo saved straight to the count
 $("natCam").addEventListener("change", async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
-  toast("מזהה מטבעות…");
-  try { const o = await analyzeFile(f, camType); const coins = await savePhoto(o); renderHome(); toast(`נוסף: ${coins.length} מטבעות, ${money(sumA(coins))} · אפשר לצלם עוד`); } catch { toast("לא הצלחתי לפתוח את התמונה"); }
+  analyseInBackground(f, camType);
 });
 
 /* ---------- burst camera ---------- */
@@ -325,31 +332,24 @@ function stopCamera() {
   $("cam").classList.add("hide");
 }
 $("openCam").onclick = openCamera;
-$("shutter").onclick = () => {
+$("shutter").onclick = async () => {
   const v = $("vid"); if (!v.videoWidth) return;
   const cv = document.createElement("canvas"); cv.width = v.videoWidth; cv.height = v.videoHeight;
   cv.getContext("2d").drawImage(v, 0, 0);
   $("flash").classList.add("on"); setTimeout(() => $("flash").classList.remove("on"), 60);
   if (navigator.vibrate) navigator.vibrate(30);
   const forced = camType;
-  camPending++; camStats();
-  camJobs = camJobs.then(async () => {
-    const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", 0.9));
-    try { const o = await analyzeFile(blob, forced); await savePhoto(o); camShots.push(photos[photos.length - 1].id); } catch {}
-    camPending--; camStats(); renderHome();
-  });
+  const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", 0.92));
+  history.back();                       // straight back to the home screen
+  analyseInBackground(blob, forced);    // the photo appears there as a skeleton until its result is ready
 };
 $("cLast").onclick = async () => {
   const id = camShots[camShots.length - 1]; if (!id) return;
   if (!confirm("למחוק את הצילום האחרון מהספירה?")) return;
   camShots.pop(); photos = photos.filter(p => p.id !== id); await dbDel(id); camStats(); renderHome();
 };
-$("camDone").onclick = async () => { await camJobs; history.back(); };
-$("camReport").onclick = async () => {
-  $("cQ").textContent = camPending ? "מסיים…" : ""; await camJobs;
-  stopCamera(); if (!photos.some(p => p.coins.length)) { history.back(); return; }
-  history.replaceState({ v: "home" }, ""); buildReport();
-};
+$("camDone").onclick = () => history.back();
+
 document.addEventListener("visibilitychange", () => { if (document.hidden && stream) { /* keep it simple: close camera when app goes to background */ stopCamera(); history.back(); } });
 
 async function savePhoto(o) {

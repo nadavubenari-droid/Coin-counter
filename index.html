@@ -39,6 +39,15 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .card img{width:84px;height:84px;object-fit:cover;border-radius:10px;display:block;background:#222}
 .card b{font-family:"Secular One",sans-serif;font-weight:400;font-size:19px}
 .card .ln{font-size:15px;color:var(--mut);line-height:1.35}
+.card.skel{pointer-events:none}
+.sk-img{position:relative;width:84px;height:84px;border-radius:10px;overflow:hidden;background:#222}
+.sk-img img{width:100%;height:100%;object-fit:cover;filter:blur(1.5px) saturate(.6) brightness(.8);display:block}
+.sk-scan{position:absolute;inset:0;background:linear-gradient(100deg,#fff0 20%,#fff3 50%,#fff0 80%);background-size:220% 100%;animation:shim 1.2s linear infinite}
+.sk-line{height:12px;border-radius:6px;margin:6px 0;background:linear-gradient(100deg,rgba(128,128,128,.16) 20%,rgba(128,128,128,.32) 50%,rgba(128,128,128,.16) 80%);background-size:220% 100%;animation:shim 1.2s linear infinite}
+.sk-line.w40{width:40%;height:18px}.sk-line.w70{width:70%}.sk-line.w55{width:55%}
+.sk-txt{font-size:14px;color:var(--mut);margin-top:4px}
+@keyframes shim{from{background-position:120% 0}to{background-position:-120% 0}}
+@media (prefers-reduced-motion:reduce){.sk-scan,.sk-line{animation:none}}
 .card .acts{display:flex;flex-direction:column;gap:6px}
 .card .acts button{min-height:40px;padding:0 12px;font-size:15px}
 .empty{border:2px dashed var(--line);border-radius:16px;padding:22px;text-align:center;color:var(--mut)}
@@ -170,9 +179,9 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
   <video id="vid" playsinline muted autoplay></video>
   <div class="flash" id="flash"></div>
   <div class="ctop">
-    <button type="button" id="camDone" class="cbtn">סיום</button>
+    <button type="button" id="camDone" class="cbtn" aria-label="סגור מצלמה">✕</button>
     <div class="cstat"><b id="cAmt">0.00 ₪</b><span id="cSub">0 תמונות</span></div>
-    <button type="button" id="camReport" class="cbtn pri">הפק דוח</button>
+    <span style="width:44px"></span>
   </div>
   <div class="cbot">
     <div class="cchips" id="cChips"></div>
@@ -181,7 +190,7 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
       <button type="button" class="shutter" id="shutter" aria-label="צלם"></button>
       <div class="cq" id="cQ"></div>
     </div>
-    <p class="chint" id="cHint">צלמו תמונה אחרי תמונה. בחרו סוג למעלה אם כל המטבעות בצילום מאותו סוג.</p>
+    <p class="chint" id="cHint">צלמו, והתמונה תופיע במסך הבית בזמן שהיא מנותחת. בחרו סוג למעלה אם כל המטבעות בצילום מאותו סוג.</p>
   </div>
 </section>
 
@@ -218,6 +227,6 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 
 <div class="foot hide" id="fReport"><button id="pBack">חזרה</button><button id="pShare">שתף</button><button class="pri" id="pPrint">הדפס</button></div>
 
-<script src="app.js?v=39"></script>
+<script src="app.js?v=40"></script>
 </body>
 </html>
