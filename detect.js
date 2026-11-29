@@ -469,7 +469,7 @@
       // the trained model learned from photos with many coins; for close-ups of a few big coins the
       // colour/shape pipeline is already reliable, so keep it there
       const closeUp = !messy && coins.length > 0 && coins.length <= 12 && median(coins.map(c => c.r)) >= 55;
-      const GBT = closeUp ? null : root.COIN_GBT;
+      const GBT = closeUp && !root.CC_FORCE_GBT ? null : root.COIN_GBT;
       if (opts.candidates || GBT || (MLP && messy)) {
         relief = new Float32Array(N);
         {
