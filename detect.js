@@ -254,13 +254,16 @@
     }
     // refine centre + radius: strongest brightness edge along each ray, then a robust circle fit
     const gAt = (x, y) => { const px = Math.max(0, Math.min(w - 1, Math.round(x))), py = Math.max(0, Math.min(h - 1, Math.round(y))); return gray[py * w + px]; };
+    const idx = (x, y) => Math.max(0, Math.min(h - 1, Math.round(y))) * w + Math.max(0, Math.min(w - 1, Math.round(x)));
+    const cdiff = (x1, y1, x2, y2) => { const i = idx(x1, y1), j = idx(x2, y2), dl = L[i] - L[j], da = A[i] - A[j], db = Bb[i] - Bb[j]; return Math.sqrt(dl * dl + 2 * (da * da + db * db)); };
+    const medRR = median(coins.map(c => c.rr));
     for (const c of coins) {
-      const pts = [];
+      const pts = [], small = c.rr < medRR * 0.8, hiR = small ? 1.75 : 1.35;
       for (let k = 0; k < 32; k++) {
         const ang = (k / 32) * Math.PI * 2, dx = Math.cos(ang), dy = Math.sin(ang);
         let best = 0, bd = -1;
-        for (let d = c.rr * 0.6; d < c.rr * 1.35; d += 0.7) {
-          const g = Math.abs(gAt(c.x + dx * (d + 1.5), c.y + dy * (d + 1.5)) - gAt(c.x + dx * (d - 1.5), c.y + dy * (d - 1.5)));
+        for (let d = c.rr * 0.6; d < c.rr * hiR; d += 0.7) {
+          const g = cdiff(c.x + dx * (d + 1.5), c.y + dy * (d + 1.5), c.x + dx * (d - 1.5), c.y + dy * (d - 1.5));
           if (g > best) { best = g; bd = d; }
         }
         if (bd > 0 && best > 6) pts.push([c.x + dx * bd, c.y + dy * bd]);
@@ -283,9 +286,31 @@
         use = pts.filter((p, i) => res[i] <= Math.max(1.5, mr * 2));
         if (use.length < 10) break;
       }
-      if (fit && fit.r > c.rr * 0.85 && fit.r < c.rr * 1.2 && Math.hypot(fit.cx - c.x, fit.cy - c.y) < c.rr * 0.3) {
+      if (fit && fit.r > c.rr * 0.85 && fit.r < c.rr * (small ? 1.65 : 1.2) && Math.hypot(fit.cx - c.x, fit.cy - c.y) < c.rr * (small ? 0.6 : 0.3)) {
         c.x = fit.cx; c.y = fit.cy; c.fr = fit.r;
+        if (fit.r > c.rr * 1.2) c.rr = fit.r * 1.1; // coin was under-segmented (colour close to the surface)
       }
+    }
+    // shape: 5-sheqel coins are 12-sided — look for a 12-fold ripple in the outline (rotation-free, via DFT)
+    for (const c of coins) {
+      const R0 = c.fr || c.rr, K = 96, prof = [];
+      let pol = 0;
+      for (let k = 0; k < K; k++) {
+        const ang = (k / K) * Math.PI * 2, dx = Math.cos(ang), dy = Math.sin(ang), row = [];
+        for (let d = R0 * 0.9; d < R0 * 1.12; d += 0.25) {
+          const g = gAt(c.x + dx * (d - 1), c.y + dy * (d - 1)) - gAt(c.x + dx * (d + 1), c.y + dy * (d + 1));
+          row.push([d, g]); pol += g;
+        }
+        prof.push(row);
+      }
+      const sgn = pol >= 0 ? 1 : -1, raw = prof.map(row => { let b = -1e9, bd = R0; for (const [d, g] of row) if (g * sgn > b) { b = g * sgn; bd = d; } return bd; });
+      const ext = raw.map((v, k) => { const a = [raw[(k + K - 1) % K], v, raw[(k + 1) % K]].sort((p, q) => p - q); return a[1]; });
+      const mean = ext.reduce((p, q) => p + q, 0) / K;
+      const amp = f => { let re = 0, im = 0; for (let k = 0; k < K; k++) { re += ext[k] * Math.cos((2 * Math.PI * f * k) / K); im += ext[k] * Math.sin((2 * Math.PI * f * k) / K); } return (2 * Math.hypot(re, im)) / K / mean; };
+      const a12 = amp(12), bgA = (amp(9) + amp(10) + amp(14) + amp(15)) / 4;
+      c.poly = a12; c.polyBg = bgA;
+      c.is12 = R0 >= 26 && a12 > 0.0038 && a12 > bgA * 2.3;
+      c.not12 = R0 >= 30 && a12 < 0.0025 && a12 < bgA * 1.6;
     }
     // colour features
     for (const c of coins) {
@@ -309,7 +334,7 @@
       off = median(ms.slice(0, gi));
     } else if (Math.abs(BG[1]) < 12 && Math.abs(BG[2]) < 14) { off = BG[2] * 0.7; gth = 19 + off; }
     for (const c of coins) {
-      c.cls = c.bIn > gth ? "G" : c.bIn - c.bRing > 8 && c.bRing - off < 8 ? "B" : "S";
+      c.cls = c.bIn - c.bRing > 8 && c.bRing - off < 8 ? "B" : c.bIn > gth ? "G" : "S";
     }
     // size: find px-per-mm scale that best explains all radii given colour classes
     const rs = coins.map(c => c.rr);
@@ -322,7 +347,7 @@
       const lab = coins.map(c => {
         const sl = sc * (1 + gq * (c.y / h - 0.5));
         let best = 1e9, bd = null;
-        for (const d of ALLOWED[c.cls]) { const e = Math.abs(Math.log(c.rr / (sl * MM[d] / 2))); if (e < best) { best = e; bd = d; } }
+        for (const d of (c.cls === "S" && c.is12 ? ["5"] : c.cls === "S" && c.not12 ? ["1", "2"] : ALLOWED[c.cls])) { const e = Math.abs(Math.log(c.rr / (sl * MM[d] / 2))); if (e < best) { best = e; bd = d; } }
         cost += best; return bd;
       });
       costs.push({ cost, lab: lab.join(","), arr: lab });
@@ -331,8 +356,8 @@
     const best = costs[0];
     coins.forEach((c, i) => (c.d = best.arr[i]));
     const tol = 0.012 * coins.length + 0.01;
-    const uncertain = costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) || coins.every(c => c.cls === "S") || coins.every(c => c.cls === "G");
-    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing })), uncertain };
+    const uncertain = costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12)) || coins.every(c => c.cls === "G");
+    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12 })), uncertain };
   }
   root.detectCoins = detectCoins;
   if (typeof module !== "undefined") module.exports = { detectCoins };
