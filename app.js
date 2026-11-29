@@ -97,7 +97,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=23");
+  worker = new Worker("worker.js?v=24");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -592,13 +592,6 @@ $("exportTrain").onclick = async () => {
   toast(`נשמר ${name}: ${ok.length} תמונות, ${nc} מטבעות`);
 };
 
-$("resetLearn").onclick = () => {
-  if (!confirm("למחוק את כל מה שהאפליקציה למדה מהתיקונים שלך בטלפון הזה?")) return;
-  myCoins = []; myRefs = [];
-  try { localStorage.removeItem("cc-mine"); localStorage.removeItem("cc-refs"); } catch {}
-  kvPut("learning", learningData()); if (ghToken()) pushGist();
-  showLearned(); toast("הלמידה האישית אופסה");
-};
 showLearned();
 $("ghSetup").onclick = async () => {
   const cur = ghToken();
