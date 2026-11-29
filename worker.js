@@ -1,4 +1,4 @@
-importScripts("refs.js?v=31", "mlp.js?v=31", "gbt.js?v=31", "detect.js?v=31");
+importScripts("refs.js?v=32", "mlp.js?v=32", "gbt.js?v=32", "detect.js?v=32");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -114,8 +114,19 @@ function sizeCheck(res) {
     const k = cs.map(c => c.r / MM[c.d]).sort((a, b) => a - b), s = k[k.length >> 1]; // px per mm
     const near = k.filter(v => Math.abs(v / s - 1) < 0.06).length;
     if (near < cs.length * 0.6) return res; // sizes don't agree on one scale (tilted photo): don't touch
+    if (pass === 0) {
+      // no Israeli coin is smaller than 18 mm or bigger than 26 mm: a "coin" far outside that is a shadow,
+      // a cable curve, a button... drop it. A coin only the scene model saw must also have its type's size.
+      res.coins = res.coins.filter(c => {
+        const mm = c.r / s;
+        if (mm < 15.5 || mm > 30) return false;
+        if (c.yoloOnly && Math.abs(Math.log(mm / MM[c.d])) > 0.13) return false;
+        return true;
+      });
+      for (let i = cs.length - 1; i >= 0; i--) if (!res.coins.includes(cs[i])) cs.splice(i, 1);
+    }
     for (const c of cs) {
-      if (c.cls === "G" || c.d === "10") continue;
+      if (c.cls === "G" || c.d === "10" || (c.d === "5" && c.is12)) continue; // 12 corners seen: that is a 5, whatever the size
       const mm = c.r / s, err = d => Math.abs(Math.log(mm / MM[d]));
       const fits = ["1", "2", "5"].filter(d => !(d === "5" && c.not12 && !c.is12));
       const best = fits.sort((a, b) => err(a) - err(b))[0];
