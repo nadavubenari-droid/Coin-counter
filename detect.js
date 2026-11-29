@@ -25,27 +25,24 @@
     }
     return out;
   }
-  // separable square max/min filter on Uint8 mask or Float32 field
+  // separable square max/min filter (van Herk / Gil-Werman: cost independent of radius)
   function filt(src, w, h, rad, isMax, Ctor) {
     const tmp = new Ctor(src.length), out = new Ctor(src.length);
     const pick = isMax ? (a, b) => (a > b ? a : b) : (a, b) => (a < b ? a : b);
-    for (let y = 0; y < h; y++) {
-      const o = y * w;
-      for (let x = 0; x < w; x++) {
-        let v = src[o + x];
-        const a = Math.max(0, x - rad), b = Math.min(w - 1, x + rad);
-        for (let k = a; k <= b; k++) v = pick(v, src[o + k]);
-        tmp[o + x] = v;
+    const K = 2 * rad + 1, n = Math.max(w, h), L = n + 2 * rad + K;
+    const buf = new Float64Array(L), g = new Float64Array(L), hh = new Float64Array(L);
+    const pad = isMax ? -Infinity : Infinity;
+    function line(get, set, len) {
+      const tot = len + 2 * rad, tl = Math.ceil(tot / K) * K;
+      for (let i = 0; i < tl; i++) { const j = i - rad; buf[i] = j >= 0 && j < len ? get(j) : pad; }
+      for (let s0 = 0; s0 < tl; s0 += K) {
+        g[s0] = buf[s0]; for (let i = s0 + 1; i < s0 + K; i++) g[i] = pick(g[i - 1], buf[i]);
+        hh[s0 + K - 1] = buf[s0 + K - 1]; for (let i = s0 + K - 2; i >= s0; i--) hh[i] = pick(hh[i + 1], buf[i]);
       }
+      for (let j = 0; j < len; j++) set(j, pick(hh[j], g[j + K - 1]));
     }
-    for (let x = 0; x < w; x++) {
-      for (let y = 0; y < h; y++) {
-        let v = tmp[y * w + x];
-        const a = Math.max(0, y - rad), b = Math.min(h - 1, y + rad);
-        for (let k = a; k <= b; k++) v = pick(v, tmp[k * w + x]);
-        out[y * w + x] = v;
-      }
-    }
+    for (let y = 0; y < h; y++) { const o = y * w; line(j => src[o + j], (j, v) => { tmp[o + j] = v; }, w); }
+    for (let x = 0; x < w; x++) line(j => tmp[j * w + x], (j, v) => { out[j * w + x] = v; }, h);
     return out;
   }
   function otsu(vals) {
@@ -91,8 +88,10 @@
     }
     return out;
   }
+  const LIN = new Float64Array(2561);
+  for (let i = 0; i <= 2560; i++) { const c = i / 2560; LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
   function toLab(r, g, b) {
-    const lin = c => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const lin = c => LIN[Math.max(0, Math.min(2560, Math.round(c * 10.0392)))];
     const R = lin(r), G = lin(g), B = lin(b);
     let X = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047, Y = R * 0.2126 + G * 0.7152 + B * 0.0722, Z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
     const fn = t => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
@@ -199,7 +198,20 @@
       const i = stack.pop(), x = i % w;
       if (x > 0) push(i - 1); if (x < w - 1) push(i + 1); if (i >= w) push(i - w); if (i < N - w) push(i + w);
     }
-    for (let i = 0; i < N; i++) mask[i] = outside[i] ? 0 : 1;
+    // fill only holes that look like part of a coin (not empty patches of a patterned surface, e.g. a grid mat)
+    const hl = new Int32Array(N);
+    let hn = 0;
+    for (let i = 0; i < N; i++) {
+      if (mask[i] || outside[i] || hl[i]) continue;
+      hn++; const pix = []; let sd = 0, se = 0; stack.length = 0; stack.push(i); hl[i] = hn;
+      while (stack.length) {
+        const j = stack.pop(), x = j % w; pix.push(j); sd += d8[j]; if (gm[j] > et * 0.5) se++;
+        const nb = [x > 0 ? j - 1 : -1, x < w - 1 ? j + 1 : -1, j - w, j + w];
+        for (const k of nb) if (k >= 0 && k < N && !mask[k] && !outside[k] && !hl[k]) { hl[k] = hn; stack.push(k); }
+      }
+      const fill = pix.length < N * 0.0015 || sd / pix.length / t + 2 * se / pix.length > 0.26;
+      if (fill) for (const j of pix) mask[j] = 1;
+    }
     // open (removes thin bridges & specks)
     const ro = Math.max(3, Math.round(7 * s));
     mask = filt(filt(mask, w, h, ro, false, Uint8Array), w, h, ro, true, Uint8Array);
@@ -221,8 +233,7 @@
     }
     if (!rads.length) return { coins: [], uncertain: false, failed: fg > N * 0.9 };
     const rmax = Math.max(...rads);
-    const mr = median(rads.filter(r => r > 3));
-    const Rt = median(rads.filter(r => r >= 0.6 * mr && r <= 2.5 * mr));
+    const Rt = median(rads.filter(r => r >= 0.35 * rmax));
     const mf = filt(dt, w, h, Math.max(1, Math.round(Rt * 0.4)), true, Float32Array);
     const cand = [];
     for (let i = 0; i < N; i++) if (dt[i] > Rt * 0.5 && dt[i] >= mf[i] - 1e-3) cand.push(i);
@@ -334,7 +345,7 @@
       off = median(ms.slice(0, gi));
     } else if (Math.abs(BG[1]) < 12 && Math.abs(BG[2]) < 14) { off = BG[2] * 0.7; gth = 19 + off; }
     for (const c of coins) {
-      c.cls = c.bIn - c.bRing > 8 && c.bRing - off < 8 ? "B" : c.bIn > gth ? "G" : "S";
+      c.cls = (c.bIn - c.bRing > 8 && c.bRing - off < 8) || (c.bIn - c.bRing > 12 && c.bRing < c.bIn * 0.58) ? "B" : c.bIn > gth ? "G" : "S";
     }
     // size: find px-per-mm scale that best explains all radii given colour classes
     const rs = coins.map(c => c.rr);

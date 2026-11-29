@@ -1,4 +1,4 @@
-importScripts("detect.js");
+importScripts("detect.js?v=6");
 self.onmessage = e => {
   const { id, buf, w, h } = e.data;
   try {
