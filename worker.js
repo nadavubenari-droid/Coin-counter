@@ -1,4 +1,4 @@
-importScripts("refs.js?v=36", "mlp.js?v=36", "gbt.js?v=36", "detect.js?v=36");
+importScripts("refs.js?v=37", "mlp.js?v=37", "gbt.js?v=37", "detect.js?v=37");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -138,6 +138,20 @@ async function detectML(sess, rgba, w, h) {
   return { coins, uncertain: coins.some(c => c.conf < 0.5), ml: true };
 }
 
+/* ---------- doubtful finds: a "coin" only one detector saw, that the engraving model can't confirm ----------
+   (both detectors see nearly every real coin; lone finds at the photo's edge are mostly shadows, objects, frames) */
+function doubtful(res, w, h) {
+  if (!res.ml) return res; // the scene model isn't loaded: nothing to cross-check
+  res.coins = res.coins.filter(c => {
+    if (c.both) return true;
+    const sure = c.engP || 0, edge = Math.min(c.x, c.y, w - c.x, h - c.y) < c.r * 1.3;
+    if (edge && sure < 0.9) return false;
+    if (c.engP != null && sure < 0.5) return false;
+    return true;
+  });
+  return res;
+}
+
 /* ---------- size check: in one photo, coins of one type are one size ----------
    1 ₪ 18 mm, 2 ₪ 21.6 mm, 5 ₪ 24 mm (10 ag 22, ½ 26, 10 ₪ 23). The photo's scale (pixels per mm) comes from
    all coins together; a silver coin whose size fits another silver type far better than its label is relabelled. */
@@ -243,6 +257,7 @@ self.onmessage = async e => {
     if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
     const gold = await loadGold();
     if (gold && r.coins.length) { try { r = await goldExpert(gold, r, r.coins.map(c => c._crop)); } catch (err) { /* keep */ } }
+    r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
     r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
