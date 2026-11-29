@@ -97,7 +97,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=38");
+  worker = new Worker("worker.js?v=39");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -185,6 +185,8 @@ async function restoreLearning() {
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch {}
   const d = await kvGet("learning");          // survives even if localStorage was wiped
   if (d && mergeLearning(d)) showLearned();
+  // shared learning kept in the site itself (updated with each training round): every phone starts from it
+  try { const r = await fetch("model/learning.json", { cache: "no-cache" }); if (r.ok && mergeLearning(await r.json())) { showLearned(); persistLearning(); } } catch {}
   await pullGist();                           // survives clearing the browser / a new phone
   if (ghToken()) pushGist();
 }
@@ -600,7 +602,7 @@ $("exportTrain").onclick = async () => {
     const b = c.cid && p.crops[c.cid]; if (!b) continue;
     files.push({ name: `crops/${c.d}/${p.id}_${k}.jpg`, data: new Uint8Array(await b.arrayBuffer()) }); nc++;
   }
-  files.push({ name: "personal.json", data: new TextEncoder().encode(JSON.stringify({ coins: myCoins })) });
+  files.push({ name: "personal.json", data: new TextEncoder().encode(JSON.stringify(learningData())) });
   const blob = zip(files), name = `coin-training-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.zip`;
   tt.remove();
   const file = new File([blob], name, { type: "application/zip" });
