@@ -1,4 +1,4 @@
-importScripts("refs.js?v=29", "mlp.js?v=29", "gbt.js?v=29", "detect.js?v=29");
+importScripts("refs.js?v=30", "mlp.js?v=30", "gbt.js?v=30", "detect.js?v=30");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -68,6 +68,28 @@ async function detectML(sess, rgba, w, h) {
   return { coins, uncertain: coins.some(c => c.conf < 0.5), ml: true };
 }
 
+/* ---------- size check: in one photo, coins of one type are one size ----------
+   1 ₪ 18 mm, 2 ₪ 21.6 mm, 5 ₪ 24 mm (10 ag 22, ½ 26, 10 ₪ 23). The photo's scale (pixels per mm) comes from
+   all coins together; a silver coin whose size fits another silver type far better than its label is relabelled. */
+const MM = { "0.1": 22, "0.5": 26, "1": 18, "2": 21.6, "5": 24, "10": 23 };
+function sizeCheck(res) {
+  const cs = res.coins.filter(c => !c.yoloOnly && MM[c.d]);
+  if (cs.length < 4) return res;
+  for (let pass = 0; pass < 2; pass++) {
+    const k = cs.map(c => c.r / MM[c.d]).sort((a, b) => a - b), s = k[k.length >> 1]; // px per mm
+    const near = k.filter(v => Math.abs(v / s - 1) < 0.06).length;
+    if (near < cs.length * 0.6) return res; // sizes don't agree on one scale (tilted photo): don't touch
+    for (const c of cs) {
+      if (c.cls === "G" || c.d === "10") continue;
+      const mm = c.r / s, err = d => Math.abs(Math.log(mm / MM[d]));
+      const fits = ["1", "2", "5"].filter(d => !(d === "5" && c.not12 && !c.is12));
+      const best = fits.sort((a, b) => err(a) - err(b))[0];
+      if (best !== c.d && err(c.d) > 0.1 && err(best) < 0.05) { c.d = best; c.cls = "S"; c.resized = true; }
+    }
+  }
+  return res;
+}
+
 /* ---------- fusion: the built-in detector and the YOLO model each vote on every coin ---------- */
 function fuse(base, yolo, w, h) {
   const used = new Set(), out = [];
@@ -124,6 +146,7 @@ self.onmessage = async e => {
     if (sess) {
       try { r = fuse(r, await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th), tw, th); } catch (err) { /* keep built-in result */ }
     }
+    r = sizeCheck(r);
     self.postMessage({ id, ok: true, res: r });
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });
