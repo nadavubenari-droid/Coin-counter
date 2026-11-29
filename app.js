@@ -97,7 +97,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=25");
+  worker = new Worker("worker.js?v=26");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -238,7 +238,7 @@ async function analyzeFile(f, forced) {
     if (r.messy) { o.note = "התמונה עמוסה מדי לזיהוי אמין: רקע מעוצב (כמו שטרות) או מטבעות בערימה. פזרו את המטבעות בשכבה אחת על משטח חלק וצלמו שוב, או תקנו בהקשה."; o.check = true; }
     else if (r.failed) o.note = "קשה להבדיל בין המטבעות לרקע. נסו לצלם על משטח בצבע שונה מהמטבעות.";
     else if (!o.coins.length) o.note = "לא זוהו מטבעות. הקישו על המטבעות בתמונה כדי להוסיף אותם, או צלמו שוב קרוב יותר.";
-    else if (cl.size === 1 && o.uncertain) {
+    else if (cl.size === 1 && o.uncertain && Math.max(...o.coins.map(c => c.r)) / Math.min(...o.coins.map(c => c.r)) < 1.08) { // same colour AND same size: only then is the type really unknown
       const only = [...cl][0], memo = lastChoice[only];
       if (only !== "B" && memo && by[memo] && by[memo].cls === only) {
         o.coins.forEach(c => (c.d = memo)); o.mode = memo;

@@ -703,6 +703,7 @@
       const twoTone = (c.bIn - c.bRing > 8 && ring < 8) || (c.rr >= 22 && c.bIn - c.bRing > 12 && c.bRing < c.bIn * 0.58);
       const gold = b > 30 || (b > 11 && hue > 62);
       c.cls = twoTone ? "B" : gold ? "G" : "S";
+      c.gam = Math.max(0, Math.min(1, (b - 5) / 16)) * Math.max(0, Math.min(1, (hue - 45) / 25)); // how gold the coin looks, 0..1
     }
     // engraving match per coin (only where the coin is big enough to show its relief)
     const R0s = refs(opts.extraRefs);
@@ -740,22 +741,31 @@
       const lab = coins.map(c => {
         const sl = sc * (1 + gq * (c.y / h - 0.5));
         let best = 1e9, bd = null;
-        const opts2 = c.cls === "S" && c.is12 ? ["5"] : c.cls === "S" && c.not12 ? ["1", "2"] : ALLOWED[c.cls];
+        // every coin is judged against the spec of every coin type: diameter, colour, shape, engraving.
+        // Colour is a soft cost (dull brass can look grey), the 12-sided outline and the two-tone 10 are firm.
+        const silver = c.is12 ? ["5"] : c.not12 ? ["1", "2"] : ["1", "2", "5"];
+        const opts2 = c.cls === "B" ? ["10"] : ["0.1", "0.5", ...silver];
         const tmax = c.tm ? Math.max(...opts2.map(d => c.tm[d] || 0)) : 0;
-        for (const d of opts2) { const e = Math.abs(Math.log(c.rr / (sl * MM[d] / 2))) + (c.tm ? 0.6 * (tmax - (c.tm[d] || 0)) : 0); if (e < best) { best = e; bd = d; } }
+        const g = c.gam == null ? (c.cls === "G" ? 1 : 0) : c.gam;
+        for (const d of opts2) {
+          const colour = d === "0.1" || d === "0.5" ? 0.3 * (1 - g) : 0.3 * g;
+          const e = 3 * Math.abs(Math.log(c.rr / (sl * MM[d] / 2))) + colour + (c.tm ? 0.6 * (tmax - (c.tm[d] || 0)) : 0);
+          if (e < best) { best = e; bd = d; }
+        }
         cost += best; return bd;
       });
       costs.push({ cost, lab: lab.join(","), arr: lab });
     }
     costs.sort((a, b) => a.cost - b.cost);
     const best = costs[0];
-    coins.forEach((c, i) => (c.d = best.arr[i]));
+    coins.forEach((c, i) => { c.d = best.arr[i]; c.cls = c.d === "10" ? "B" : c.d === "0.1" || c.d === "0.5" ? "G" : "S"; });
     for (const c of coins) if (c.gd) { c.d = c.gd; c.cls = c.d === "10" ? "B" : c.d === "0.1" || c.d === "0.5" ? "G" : "S"; }
     const tol = 0.012 * coins.length + 0.01;
     // engraving evidence can settle what size alone cannot (e.g. a photo of only gold coins)
     const mg = coins.filter(c => c.tm && ALLOWED[c.cls].length > 1).map(c => { const o = ALLOWED[c.cls].filter(d => d !== c.d).map(d => c.tm[d] || 0); return (c.tm[c.d] || 0) - Math.max(...o); });
     const tmSure = mg.length > 0 && mg.reduce((p, q) => p + q, 0) / mg.length > 0.12 && Math.min(...mg) > -0.03;
     const uncertain = (costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) && !tmSure) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12) && !tmSure) || (coins.every(c => c.cls === "G") && !tmSure);
+
     return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db, fv: c.fv })), uncertain };
   }
   root.detectCoins = detectCoins;
