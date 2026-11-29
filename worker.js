@@ -1,29 +1,64 @@
-importScripts("refs.js?v=30", "mlp.js?v=30", "gbt.js?v=30", "detect.js?v=30");
+importScripts("refs.js?v=31", "mlp.js?v=31", "gbt.js?v=31", "detect.js?v=31");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 const CLASSES = ["0.1", "0.5", "1", "2", "5", "10"];
 const CLS = { "0.1": "G", "0.5": "G", "1": "S", "2": "S", "5": "S", "10": "B" };
 const S = 640;
-let ml = null; // Promise<session|null>
+let ml = null, mc = null; // Promise<session|null> for the scene model and the engraving model
 
-function loadModel() {
-  if (ml) return ml;
-  ml = (async () => {
-    try {
-      const r = await fetch("model/coins.onnx", { cache: "no-cache" });
-      if (!r.ok) return null;
-      const buf = await r.arrayBuffer();
-      if (buf.byteLength < 100000) return null;
-      importScripts(ORT + "ort.min.js");
-      self.ort.env.wasm.wasmPaths = ORT;
-      self.ort.env.wasm.numThreads = 1;
-      return await self.ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
-    } catch (e) {
-      return null;
+function ortReady() { if (!self.ort) { importScripts(ORT + "ort.min.js"); self.ort.env.wasm.wasmPaths = ORT; self.ort.env.wasm.numThreads = 1; } }
+async function loadOnnx(url, minSize) {
+  try {
+    const r = await fetch(url, { cache: "no-cache" });
+    if (!r.ok) return null;
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength < minSize) return null;
+    ortReady();
+    return await self.ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+  } catch (e) { return null; }
+}
+function loadModel() { return ml || (ml = loadOnnx("model/coins.onnx", 100000)); }
+function loadCls() { return mc || (mc = loadOnnx("model/coin_cls.onnx", 50000)); }
+
+/* ---------- close-ups: each coin cut from the FULL-resolution photo, so the engraving stays sharp ----------
+   128 x 128 pixels, coin centred, its rim at 56 px from the centre (same framing for every photo size) */
+const CROP = 128, RIM = 56;
+function cropCoin(full, W, H, X, Y, R) {
+  const out = new Uint8ClampedArray(CROP * CROP * 3), step = R / RIM, k = Math.max(1, Math.min(4, Math.ceil(step)));
+  for (let j = 0; j < CROP; j++) for (let i = 0; i < CROP; i++) {
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let v = 0; v < k; v++) for (let u = 0; u < k; u++) {
+      const sx = Math.round(X + (i - CROP / 2 + (u + 0.5) / k) * step), sy = Math.round(Y + (j - CROP / 2 + (v + 0.5) / k) * step);
+      if (sx < 0 || sy < 0 || sx >= W || sy >= H) { r += 114; g += 114; b += 114; } else { const o = (sy * W + sx) * 4; r += full[o]; g += full[o + 1]; b += full[o + 2]; }
+      n++;
     }
-  })();
-  return ml;
+    const o = (j * CROP + i) * 3; out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n;
+  }
+  return out;
+}
+async function classify(sess, crops) {
+  const n = crops.length, inp = new Float32Array(n * 3 * CROP * CROP), P = CROP * CROP;
+  crops.forEach((c, q) => { for (let p = 0; p < P; p++) for (let ch = 0; ch < 3; ch++) inp[q * 3 * P + ch * P + p] = c[p * 3 + ch] / 255; });
+  const feeds = {}; feeds[sess.inputNames[0]] = new self.ort.Tensor("float32", inp, [n, 3, CROP, CROP]);
+  const o = (await sess.run(feeds))[sess.outputNames[0]].data, K = o.length / n, res = [];
+  for (let q = 0; q < n; q++) { const z = Array.from(o.slice(q * K, q * K + K)), m = Math.max(...z), e = z.map(v => Math.exp(v - m)), s = e.reduce((a, b) => a + b, 0); res.push(e.map(v => v / s)); }
+  return res;
+}
+// the engraving model's opinion joins the others; it decides when it is sure, within the colour / shape rules
+function engraving(res, probs) {
+  res.coins.forEach((c, q) => {
+    const p = probs[q]; if (!p) return;
+    const S = {}; CLASSES.forEach((k, i) => (S[k] = 1.3 * p[i]));
+    const hasP = c.gprob && Object.keys(c.gprob).length;
+    if (hasP) for (const k in c.gprob) S[k] += 0.6 * c.gprob[k]; else S[c.d] += 0.5;
+    if (c.both) S[c.d] += 0.25;
+    const order = Object.entries(S).sort((a, b) => b[1] - a[1]).map(e => e[0]);
+    const d = order.find(k => allowedLook(c, k)) || c.d;
+    c.eng = CLASSES[p.indexOf(Math.max(...p))]; c.engP = Math.max(...p);
+    if (d !== c.d) { c.d = d; c.cls = CLS[d]; c.byEngraving = true; }
+  });
+  return res;
 }
 
 async function detectML(sess, rgba, w, h) {
@@ -92,15 +127,19 @@ function sizeCheck(res) {
 
 /* ---------- fusion: the built-in detector and the YOLO model each vote on every coin ---------- */
 function fuse(base, yolo, w, h) {
-  const used = new Set(), out = [];
-  const allowed = (c, d) => {
+  const used = new Set(), out = [], allowed = allowedLook;
+  return fuseWith(base, yolo, used, out, allowed);
+}
+function allowedLook(c, d) { return LOOK(c, d); }
+const LOOK = (c, d) => {
     if (d === "10" && c.twoTone === false) return false;                       // 10 sheqel = gold core in a silver ring
     if (d !== "10" && c.twoTone && (c.bIn - c.bRing) > 14) return false;
     if ((d === "0.1" || d === "0.5") && c.gam != null && c.gam < 0.15 && !c.twoTone) return false; // grey coin is not brass
     if ((d === "1" || d === "2" || d === "5") && c.gam != null && c.gam > 0.85) return false;       // yellow coin is not silver
     if (d === "5" && c.is12 === false && c.not12) return false;                // round outline: not the 12-sided 5
     return true;
-  };
+};
+function fuseWith(base, yolo, used, out, allowed) {
   for (const c of base.coins) {
     let bi = -1, bd = 1e9;
     yolo.coins.forEach((y, j) => {
@@ -136,7 +175,7 @@ function fuse(base, yolo, w, h) {
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
-  if (probe) { const s = await loadModel(); self.postMessage({ id, ok: true, res: { model: !!s } }); return; }
+  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
@@ -146,8 +185,13 @@ self.onmessage = async e => {
     if (sess) {
       try { r = fuse(r, await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th), tw, th); } catch (err) { /* keep built-in result */ }
     }
+    // close-ups from the full-resolution photo: for the engraving model, and kept with the photo for training
+    const S = w / tw, crops = r.coins.map(c => cropCoin(full, w, h, c.x * S, c.y * S, c.r * S));
+    const cls = await loadCls();
+    if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
     r = sizeCheck(r);
-    self.postMessage({ id, ok: true, res: r });
+    r.crops = crops.map(c => c.buffer); r.crop = CROP;
+    self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });
   }

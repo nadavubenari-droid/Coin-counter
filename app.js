@@ -97,7 +97,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=30");
+  worker = new Worker("worker.js?v=31");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -214,6 +214,18 @@ function drawScaled(bm, max) {
   const x = cv.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(src, 0, 0, tw, th); return cv;
 }
 
+// sharp close-ups of each coin (cut by the worker from the full-resolution photo), kept as small JPEGs
+async function cropBlobs(bufs, S, coins) {
+  const out = {}, cv = document.createElement("canvas"); cv.width = cv.height = S; const x = cv.getContext("2d");
+  for (let i = 0; i < bufs.length && i < coins.length; i++) {
+    const rgb = new Uint8Array(bufs[i]), im = x.createImageData(S, S);
+    for (let p = 0, q = 0; p < S * S; p++, q += 3) { im.data[p * 4] = rgb[q]; im.data[p * 4 + 1] = rgb[q + 1]; im.data[p * 4 + 2] = rgb[q + 2]; im.data[p * 4 + 3] = 255; }
+    x.putImageData(im, 0, 0);
+    out[coins[i].cid] = await new Promise(res => cv.toBlob(res, "image/jpeg", 0.93));
+  }
+  return out;
+}
+
 let cur = null, hist = [], popAt = null, queue = [], qTotal = 0;
 
 // detect coins in an image file; returns a review object (cur-shaped)
@@ -232,7 +244,8 @@ async function analyzeFile(f, forced) {
     const k = Math.min(1, 800 / Math.max(sw, sh)), cvw = Math.round(sw * k), cvh = Math.round(sh * k);
     const r = await runDetect(im.data, sw, sh, cvw, cvh);
     const cv = { width: cvw, height: cvh };
-    o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null, fv: c.fv || null }));
+    o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null, fv: c.fv || null, cid: Math.random().toString(36).slice(2, 10) }));
+    o.crops = await cropBlobs(r.crops || [], r.crop || 128, o.coins);
     o.uncertain = r.uncertain;
     const cl = new Set(o.coins.map(c => c.cls));
     if (r.messy) { o.note = "התמונה עמוסה מדי לזיהוי אמין: רקע מעוצב (כמו שטרות) או מטבעות בערימה. פזרו את המטבעות בשכבה אחת על משטח חלק וצלמו שוב, או תקנו בהקשה."; o.check = true; }
@@ -338,13 +351,14 @@ $("camReport").onclick = async () => {
 document.addEventListener("visibilitychange", () => { if (document.hidden && stream) { /* keep it simple: close camera when app goes to background */ stopCamera(); history.back(); } });
 
 async function savePhoto(o) {
-  const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls, db: c.db || null, fv: c.fv || null }));
+  const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls, db: c.db || null, fv: c.fv || null, cid: c.cid || null }));
+  const crops = {}; for (const c of coins) if (c.cid && o.crops && o.crops[c.cid]) crops[c.cid] = o.crops[c.cid];
   // a photo the user touched (picked a type, fixed or deleted a coin) counts as reviewed: learn from all of it
   const reviewed = o.taught || (o.removed && o.removed.length) || o.coins.some(c => c.a && c.d !== c.a) || !o.isNew;
   if (reviewed) learnCoins(coins.filter(c => c.fv).map(c => [c.d, c.fv]).concat((o.removed || []).map(fv => ["x", fv])));
   learn(coins.filter(c => c.db && (o.taught || (c.a && c.d !== c.a))).map(c => [c.d, c.db]));
   if (o.isNew) {
-    const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: o.blob, w: o.w, h: o.h, coins, check: !!o.check };
+    const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: o.blob, w: o.w, h: o.h, coins, crops, check: !!o.check };
     photos.push(p); urls.set(p.id, o.url); await dbPut(p);
   } else {
     const p = photos.find(p => p.id === o.id); p.coins = coins; p.check = false; await dbPut(p);
@@ -581,6 +595,11 @@ $("exportTrain").onclick = async () => {
       }
     } catch {}
   }
+  // sharp close-ups (from the full-resolution photo) for the engraving model, labelled with the final type
+  for (const p of ok) if (p.crops) for (const [k, c] of p.coins.entries()) {
+    const b = c.cid && p.crops[c.cid]; if (!b) continue;
+    files.push({ name: `crops/${c.d}/${p.id}_${k}.jpg`, data: new Uint8Array(await b.arrayBuffer()) }); nc++;
+  }
   files.push({ name: "personal.json", data: new TextEncoder().encode(JSON.stringify({ coins: myCoins })) });
   const blob = zip(files), name = `coin-training-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.zip`;
   tt.remove();
@@ -610,7 +629,7 @@ $("ghSetup").onclick = async () => {
   restoreLearning();
   // which detector is active? (trained model if model/coins.onnx exists)
   const id = ++reqId;
-  pending.set(id, { res: r => { $("engine").textContent = r && r.model ? "מנוע זיהוי: מודל מובנה + מודל Colab, משולבים ✓" : "מנוע זיהוי: מודל מובנה, מאומן על התמונות שלך ✓"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
+  pending.set(id, { res: r => { $("engine").textContent = r && r.model ? `מנוע זיהוי: מודל מובנה + מודל Colab${r.cls ? " + זיהוי חריטות" : ""}, משולבים ✓` : "מנוע זיהוי: מודל מובנה, מאומן על התמונות שלך ✓"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
   getWorker().postMessage({ id, probe: true });
 })();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
