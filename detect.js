@@ -768,6 +768,83 @@
 
     return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db, fv: c.fv })), uncertain };
   }
+// exact area-averaging resize (matches OpenCV INTER_AREA used for training)
+    function areaResize(src, W, H, tw, th) {
+    if (tw === W && th === H) return src;
+    const sx = W / tw, sy = H / th, tmp = new Float32Array(tw * H * 3), out = new Uint8ClampedArray(tw * th * 4);
+    for (let x = 0; x < tw; x++) {
+      const a = x * sx, b = a + sx;
+      for (let X = Math.floor(a); X < Math.min(W, Math.ceil(b)); X++) {
+        const wgt = Math.min(b, X + 1) - Math.max(a, X); if (wgt <= 0) continue;
+        for (let y = 0; y < H; y++) { const i = (y * W + X) * 4, o = (y * tw + x) * 3; tmp[o] += src[i] * wgt; tmp[o + 1] += src[i + 1] * wgt; tmp[o + 2] += src[i + 2] * wgt; }
+      }
+    }
+    const acc = new Float32Array(3);
+    for (let y = 0; y < th; y++) {
+      const a = y * sy, b = a + sy;
+      for (let x = 0; x < tw; x++) {
+        acc[0] = acc[1] = acc[2] = 0;
+        for (let Y = Math.floor(a); Y < Math.min(H, Math.ceil(b)); Y++) {
+          const wgt = Math.min(b, Y + 1) - Math.max(a, Y); if (wgt <= 0) continue;
+          const o = (Y * tw + x) * 3; acc[0] += tmp[o] * wgt; acc[1] += tmp[o + 1] * wgt; acc[2] += tmp[o + 2] * wgt;
+        }
+        const q = (y * tw + x) * 4, n = sx * sy;
+        out[q] = acc[0] / n + 0.5; out[q + 1] = acc[1] / n + 0.5; out[q + 2] = acc[2] / n + 0.5; out[q + 3] = 255;
+      }
+    }
+    return out;
+  }
+
+  function rotate90(src, w, h) { // clockwise; output is h x w
+    const out = new Uint8ClampedArray(src.length);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, nx = h - 1 - y, ny = x, o = (ny * h + nx) * 4;
+      out[o] = src[i]; out[o + 1] = src[i + 1]; out[o + 2] = src[i + 2]; out[o + 3] = 255;
+    }
+    return out;
+  }
+  // test-time augmentation: run the detector on several versions of the photo and vote
+  function detectCoinsTTA(full, W, H, tw, th, opts) {
+    const looks = [{ k: 1, rot: false }, { k: 1, rot: true }, { k: 1.2, rot: false }];
+    const base = areaResize(full, W, H, tw, th);
+    const runs = [];
+    for (const L of looks) {
+      const sw = Math.round(tw * L.k), sh = Math.round(th * L.k);
+      let img = L.k === 1 ? base : areaResize(full, W, H, sw, sh), iw = sw, ih = sh;
+      if (L.rot) { img = rotate90(img, iw, ih); [iw, ih] = [ih, iw]; }
+      const r = detectCoins(img, iw, ih, opts);
+      // back to the base frame
+      r.coins.forEach(c => {
+        let x = c.x, y = c.y;
+        if (L.rot) { const ox = y, oy = sh - 1 - x; x = ox; y = oy; }
+        c.x = x / L.k; c.y = y / L.k; c.r = c.r / L.k;
+      });
+      runs.push(r);
+    }
+    const all = [];
+    runs.forEach((r, ri) => r.coins.forEach(c => all.push({ c, ri })));
+    all.sort((a, b) => (b.ri === 0) - (a.ri === 0)); // base run first: its coins anchor the clusters
+    const groups = [];
+    for (const it of all) {
+      const g = groups.find(g => !g.runs.has(it.ri) && Math.hypot(g.x - it.c.x, g.y - it.c.y) < Math.max(g.r, it.c.r) * 0.5);
+      if (g) { g.items.push(it); g.runs.add(it.ri); }
+      else groups.push({ x: it.c.x, y: it.c.y, r: it.c.r, items: [it], runs: new Set([it.ri]) });
+    }
+    const need = Math.ceil(looks.length / 2), coins = [];
+    for (const g of groups) {
+      if (g.items.length < need) continue;
+      const vote = {};
+      for (const it of g.items) vote[it.c.d] = (vote[it.c.d] || 0) + 1 + (it.ri === 0 ? 0.1 : 0);
+      const d = Object.entries(vote).sort((a, b) => b[1] - a[1])[0][0];
+      const b = (g.items.find(it => it.ri === 0) || g.items[0]).c;
+      const n = g.items.length;
+      coins.push(Object.assign({}, b, { d, cls: d === "10" ? "B" : d === "0.1" || d === "0.5" ? "G" : "S",
+        x: g.items.reduce((p, it) => p + it.c.x, 0) / n, y: g.items.reduce((p, it) => p + it.c.y, 0) / n, r: g.items.reduce((p, it) => p + it.c.r, 0) / n }));
+    }
+    return { coins, messy: runs[0].messy, uncertain: runs.some(r => r.uncertain), tta: looks.length };
+  }
+  root.areaResize = areaResize;
+  root.detectCoinsTTA = detectCoinsTTA;
   root.detectCoins = detectCoins;
-  if (typeof module !== "undefined") module.exports = { detectCoins };
+  if (typeof module !== "undefined") module.exports = { detectCoins, detectCoinsTTA, areaResize };
 })(typeof self !== "undefined" ? self : globalThis);

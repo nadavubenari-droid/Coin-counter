@@ -1,4 +1,4 @@
-importScripts("refs.js?v=26", "mlp.js?v=26", "gbt.js?v=26", "detect.js?v=26");
+importScripts("refs.js?v=27", "mlp.js?v=27", "gbt.js?v=27", "detect.js?v=27");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -68,45 +68,18 @@ async function detectML(sess, rgba, w, h) {
   return { coins, uncertain: coins.some(c => c.conf < 0.5), ml: true };
 }
 
-// exact area-averaging resize (matches OpenCV INTER_AREA used for training)
-function areaResize(src, W, H, tw, th) {
-  if (tw === W && th === H) return src;
-  const sx = W / tw, sy = H / th, tmp = new Float32Array(tw * H * 3), out = new Uint8ClampedArray(tw * th * 4);
-  for (let x = 0; x < tw; x++) {
-    const a = x * sx, b = a + sx;
-    for (let X = Math.floor(a); X < Math.min(W, Math.ceil(b)); X++) {
-      const wgt = Math.min(b, X + 1) - Math.max(a, X); if (wgt <= 0) continue;
-      for (let y = 0; y < H; y++) { const i = (y * W + X) * 4, o = (y * tw + x) * 3; tmp[o] += src[i] * wgt; tmp[o + 1] += src[i + 1] * wgt; tmp[o + 2] += src[i + 2] * wgt; }
-    }
-  }
-  const acc = new Float32Array(3);
-  for (let y = 0; y < th; y++) {
-    const a = y * sy, b = a + sy;
-    for (let x = 0; x < tw; x++) {
-      acc[0] = acc[1] = acc[2] = 0;
-      for (let Y = Math.floor(a); Y < Math.min(H, Math.ceil(b)); Y++) {
-        const wgt = Math.min(b, Y + 1) - Math.max(a, Y); if (wgt <= 0) continue;
-        const o = (Y * tw + x) * 3; acc[0] += tmp[o] * wgt; acc[1] += tmp[o + 1] * wgt; acc[2] += tmp[o + 2] * wgt;
-      }
-      const q = (y * tw + x) * 4, n = sx * sy;
-      out[q] = acc[0] / n + 0.5; out[q + 1] = acc[1] / n + 0.5; out[q + 2] = acc[2] / n + 0.5; out[q + 3] = 255;
-    }
-  }
-  return out;
-}
-
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
   if (probe) { const s = await loadModel(); self.postMessage({ id, ok: true, res: { model: !!s } }); return; }
   try {
-    let rgba = new Uint8ClampedArray(buf);
-    if (e.data.tw && (e.data.tw !== w || e.data.th !== h)) { rgba = areaResize(rgba, w, h, e.data.tw, e.data.th); w = e.data.tw; h = e.data.th; }
+    const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     const sess = await loadModel();
     let r = null;
-    if (sess) { try { r = await detectML(sess, rgba, w, h); } catch (err) { r = null; } }
+    if (sess) { try { r = await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th); } catch (err) { r = null; } }
     if (!r) {
-      r = self.detectCoins(rgba, w, h, { wantB64: true, extraRefs: extra, mine });
+      // several looks at the photo (sizes and rotations), then a vote per coin: slower, steadier
+      r = self.detectCoinsTTA(full, w, h, tw, th, { wantB64: true, extraRefs: extra, mine });
       r.coins.forEach(c => { delete c.tm; delete c.desc; });
     }
     self.postMessage({ id, ok: true, res: r });
