@@ -158,6 +158,16 @@
     const all = (REFS || []).concat(EXTRA || []);
     return all.length ? all : null;
   }
+  function gbtProba(E, z) {
+    const raw = E.base.slice(), nc = E.nc;
+    for (let k = 0; k < E.trees.length; k++) {
+      const t = E.trees[k]; let i = 0;
+      while (t.f[i] !== -1) i = z[t.f[i]] <= t.t[i] ? t.l[i] : t.r[i];
+      raw[k % nc] += t.v[i];
+    }
+    const mx = Math.max(...raw), e = raw.map(x => Math.exp(x - mx)), se = e.reduce((p, q) => p + q, 0);
+    return e.map(x => x / se);
+  }
   function mlpForward(M, f) {
     let v = f.map((x, i) => (x - M.mu[i]) / M.sd[i]);
     for (let l = 0; l < M.W.length; l++) {
@@ -456,7 +466,11 @@
       for (let i = coins.length - 1; i >= 0; i--) if (rimA[i] < 0.4 && coins[i].r > Rt * 1.25) coins.splice(i, 1); // a 'coin' made of several coins
       // ---- learned verifier: candidates from every source, scored by a small neural net (mlp.js) ----
       const MLP = root.COIN_MLP;
-      if (opts.candidates || (MLP && messy)) {
+      // the trained model learned from photos with many coins; for close-ups of a few big coins the
+      // colour/shape pipeline is already reliable, so keep it there
+      const closeUp = !messy && coins.length > 0 && coins.length <= 12 && median(coins.map(c => c.r)) >= 55;
+      const GBT = closeUp ? null : root.COIN_GBT;
+      if (opts.candidates || GBT || (MLP && messy)) {
         relief = new Float32Array(N);
         {
           const g0 = new Float32Array(N);
@@ -504,6 +518,34 @@
         const refR = strong.length ? median(strong) : median(cands.map(c => c.r));
         feats.forEach((f, i) => { f.push(Math.log(cands[i].r / refR), cands[i].src); });
         if (opts.candidates) return { candidates: cands.map((c, i) => ({ x: c.x, y: c.y, r: c.r, f: feats[i] })) };
+        if (GBT) {
+          // two-stage boosted trees trained on real photos: (1) coin or not + type, (2) type again using the photo's other coins
+          const P = feats.map(f => gbtProba(GBT.s1, f.map((x, i) => (x - GBT.mu[i]) / GBT.sd[i])));
+          const order = P.map((p, i) => [1 - p[0], i]).sort((a, b) => b[0] - a[0]);
+          const pk = [];
+          for (const [pc, i] of order) {
+            if (pc < GBT.thr) break;
+            const c = cands[i];
+            if (pk.some(j => Math.hypot(cands[j].x - c.x, cands[j].y - c.y) < Math.max(cands[j].r, c.r) * 0.75)) continue;
+            pk.push(i);
+          }
+          const KEYS = ["0.1", "0.5", "1", "2", "5", "10"];
+          const lr = pk.map(i => Math.log(cands[i].r)), mlr = median(lr);
+          const med = GBT.rel.map(k => median(pk.map(i => feats[i][k])));
+          coins.length = 0;
+          pk.forEach((i, n) => {
+            const p1 = P[i], f = feats[i];
+            const z = [...p1.slice(1), lr[n] - mlr, ...GBT.rel.map((k, q) => f[k] - med[q]), ...f.slice(0, 24)];
+            const p2 = gbtProba(GBT.s2, z);
+            let b1 = 1; for (let k = 2; k < 7; k++) if (p1[k] > p1[b1]) b1 = k;
+            let b2 = 0; for (let k = 1; k < p2.length; k++) if (p2[k] > p2[b2]) b2 = k;
+            let d = KEYS[GBT.s2.classes[b2]];
+            if ((b1 === 4 || b1 === 6) && p1[b1] > 0.5) d = KEYS[b1 - 1]; // types missing from the real training photos
+            coins.push({ x: cands[i].x, y: cands[i].y, r: cands[i].r * 0.95, hough: true, gd: d, gp: 1 - p1[0] });
+          });
+          const lowC = coins.filter(c => c.gp < 0.75).length;
+          messy = coins.length > 0 && lowC > coins.length * 0.2;
+        } else {
         // score with the net, keep confident coins, no coin inside another
         const sc = cands.map((c, i) => ({ c, p: mlpForward(MLP, feats[i]) }));
         sc.forEach(o => (o.pc = 1 - o.p[0]));
@@ -524,6 +566,7 @@
         coins.length = 0;
         for (const o of pick) coins.push({ x: o.c.x, y: o.c.y, r: o.c.r * 0.95, hough: true, mp: o.p });
         messy = true; // still tell the user: busy photo, check the result
+        }
       }
     }
     // better radius: walk rays out from the centre until leaving the coin (or entering a neighbour's half)
@@ -670,6 +713,7 @@
     costs.sort((a, b) => a.cost - b.cost);
     const best = costs[0];
     coins.forEach((c, i) => (c.d = best.arr[i]));
+    for (const c of coins) if (c.gd) { c.d = c.gd; c.cls = c.d === "10" ? "B" : c.d === "0.1" || c.d === "0.5" ? "G" : "S"; }
     const tol = 0.012 * coins.length + 0.01;
     // engraving evidence can settle what size alone cannot (e.g. a photo of only gold coins)
     const mg = coins.filter(c => c.tm && ALLOWED[c.cls].length > 1).map(c => { const o = ALLOWED[c.cls].filter(d => d !== c.d).map(d => c.tm[d] || 0); return (c.tm[c.d] || 0) - Math.max(...o); });

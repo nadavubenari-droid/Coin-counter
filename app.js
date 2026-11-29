@@ -94,7 +94,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=12");
+  worker = new Worker("worker.js?v=15");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -107,21 +107,29 @@ function learn(list) {
   myRefs = myRefs.concat(list).slice(-80);
   try { localStorage.setItem("cc-refs", JSON.stringify(myRefs)); } catch { myRefs = myRefs.slice(-30); try { localStorage.setItem("cc-refs", JSON.stringify(myRefs)); } catch {} }
 }
-const runDetect = (data, w, h) => new Promise((res, rej) => {
+const runDetect = (data, w, h, tw, th) => new Promise((res, rej) => {
   const id = ++reqId; pending.set(id, { res, rej });
-  getWorker().postMessage({ id, buf: data.buffer, w, h, extra: myRefs }, [data.buffer]);
+  getWorker().postMessage({ id, buf: data.buffer, w, h, tw: tw || w, th: th || h, extra: myRefs }, [data.buffer]);
 });
 async function loadBitmap(file) {
-  try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  try { return await createImageBitmap(file, { imageOrientation: "from-image", colorSpaceConversion: "none" }); }
   catch {
     const img = new Image(); img.src = URL.createObjectURL(file);
     await img.decode(); return img;
   }
 }
+// area-style downscaling (halve step by step): the detector's model was trained on properly averaged pixels
 function drawScaled(bm, max) {
   const W = bm.width, H = bm.height, k = Math.min(1, max / Math.max(W, H));
-  const cv = document.createElement("canvas"); cv.width = Math.round(W * k); cv.height = Math.round(H * k);
-  cv.getContext("2d").drawImage(bm, 0, 0, cv.width, cv.height); return cv;
+  const tw = Math.round(W * k), th = Math.round(H * k);
+  let src = bm, sw = W, sh = H;
+  while (sw / 2 >= tw * 1.0001 && sh / 2 >= th) {
+    const c = document.createElement("canvas"); c.width = Math.round(sw / 2); c.height = Math.round(sh / 2);
+    const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(src, 0, 0, c.width, c.height);
+    src = c; sw = c.width; sh = c.height;
+  }
+  const cv = document.createElement("canvas"); cv.width = tw; cv.height = th;
+  const x = cv.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(src, 0, 0, tw, th); return cv;
 }
 
 let cur = null, hist = [], popAt = null, queue = [], qTotal = 0;
@@ -133,8 +141,15 @@ async function analyzeFile(f, forced) {
   const blob = await new Promise(r => store.toBlob(r, "image/jpeg", 0.85));
   const o = { id: null, blob, url: URL.createObjectURL(blob), w: store.width, h: store.height, coins: [], isNew: true, uncertain: false, mode: "auto", note: "" };
   try {
-    const cv = drawScaled(bm, 800), im = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height);
-    const r = await runDetect(im.data, cv.width, cv.height);
+    // full-resolution pixels go to the worker, which shrinks them by exact area averaging (same as training)
+    let src = bm, sw = bm.width, sh = bm.height;
+    while (sw * sh > 16e6) { const c = document.createElement("canvas"); c.width = Math.round(sw / 2); c.height = Math.round(sh / 2); c.getContext("2d").drawImage(src, 0, 0, c.width, c.height); src = c; sw = c.width; sh = c.height; }
+    const full = document.createElement("canvas"); full.width = sw; full.height = sh;
+    const fx = full.getContext("2d"); fx.drawImage(src, 0, 0);
+    const im = fx.getImageData(0, 0, sw, sh);
+    const k = Math.min(1, 800 / Math.max(sw, sh)), cvw = Math.round(sw * k), cvh = Math.round(sh * k);
+    const r = await runDetect(im.data, sw, sh, cvw, cvh);
+    const cv = { width: cvw, height: cvh };
     o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null }));
     o.uncertain = r.uncertain;
     const cl = new Set(o.coins.map(c => c.cls));
