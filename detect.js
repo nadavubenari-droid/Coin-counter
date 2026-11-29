@@ -233,12 +233,12 @@
     let mask = new Uint8Array(N);
     for (let i = 0; i < N; i++) mask[i] = d8[i] > t ? 1 : 0;
     // edges (Sobel on gray)
-    const edge = new Uint8Array(N), gm = new Float32Array(N), gh = new Uint32Array(1024);
+    const edge = new Uint8Array(N), gm = new Float32Array(N), SX = new Float32Array(N), SY = new Float32Array(N), gh = new Uint32Array(1024);
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
       const gx = gray[i - w + 1] + 2 * gray[i + 1] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - 1] - gray[i + w - 1];
       const gy = gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1];
-      gm[i] = Math.abs(gx) + Math.abs(gy); gh[Math.min(1023, gm[i] | 0)]++;
+      gm[i] = Math.abs(gx) + Math.abs(gy); SX[i] = gx; SY[i] = gy; gh[Math.min(1023, gm[i] | 0)]++;
     }
     let acc = 0, p97 = 1023;
     for (let v = 0; v < 1024; v++) { acc += gh[v]; if (acc > N * 0.97) { p97 = v; break; } }
@@ -294,7 +294,8 @@
     }
     if (!rads.length) return { coins: [], uncertain: false, failed: fg > N * 0.9 };
     const rmax = Math.max(...rads);
-    const Rt = median(rads.filter(r => r >= 0.35 * rmax));
+    const rbig = rads.filter(r => r >= 0.3 * rmax).sort((p, q) => p - q);
+    let Rt = rbig[Math.floor((rbig.length - 1) * 0.4)];
     const mf = filt(dt, w, h, Math.max(1, Math.round(Rt * 0.4)), true, Float32Array);
     const cand = [];
     for (let i = 0; i < N; i++) if (dt[i] > Rt * 0.5 && dt[i] >= mf[i] - 1e-3) cand.push(i);
@@ -306,6 +307,75 @@
       let ok = true;
       for (const c of coins) if (Math.hypot(x - c.x, y - c.y) < Math.max(r, c.r) * 1.1) { ok = false; break; }
       if (ok) coins.push({ x, y, r });
+    }
+    // if coins merged into one blob, the per-blob size is too big: take it from the individual peaks instead
+    if (coins.length >= 3) { const mr = median(coins.map(c => c.r)); if (mr < Rt * 0.8) Rt = mr; }
+    // circle evidence (gradient Hough): splits touching coins that merged into one blob and finds coins the
+    // colour mask missed (e.g. silver on a light surface)
+    {
+      const r0 = Math.max(6, Math.round(Rt * 0.65)), r1 = Math.round(Rt * 1.45);
+      const acc = new Float32Array(N);
+      for (let y = 2; y < h - 2; y += 1) for (let x = 2; x < w - 2; x += 1) {
+        const i = y * w + x; if (gm[i] < et) continue;
+        const gl = Math.hypot(SX[i], SY[i]); if (!gl) continue;
+        const dx = SX[i] / gl, dy = SY[i] / gl;
+        const rs = Math.max(1, Math.round(Rt / 40));
+        for (let r = r0; r <= r1; r += rs) {
+          const wv = rs / r;
+          let cx = Math.round(x + dx * r), cy = Math.round(y + dy * r);
+          if (cx >= 0 && cy >= 0 && cx < w && cy < h) acc[cy * w + cx] += wv;
+          cx = Math.round(x - dx * r); cy = Math.round(y - dy * r);
+          if (cx >= 0 && cy >= 0 && cx < w && cy < h) acc[cy * w + cx] += wv;
+        }
+      }
+      const as = boxBlur(boxBlur(acc, w, h, 2), w, h, 2), am = filt(as, w, h, Math.max(2, Math.round(Rt * 0.5)), true, Float32Array);
+      // support: share of the rim with a strong, radial gradient
+      const support = (x, y) => {
+        let best = 0, br = 0;
+        for (let r = r0; r <= r1; r += Math.max(1, Math.round(Rt / 60))) {
+          let hit = 0;
+          for (let k = 0; k < 48; k++) {
+            const a = (k / 48) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+            const px = Math.round(x + ca * r), py = Math.round(y + sa * r);
+            if (px < 1 || py < 1 || px >= w - 1 || py >= h - 1) continue;
+            let ok = false;
+            for (let dd = -1; dd <= 1 && !ok; dd++) {
+              const j = (py + Math.round(sa * dd)) * w + px + Math.round(ca * dd);
+              const g = gm[j]; if (g < et * 0.6) continue;
+              const gl = Math.hypot(SX[j], SY[j]); if (Math.abs((SX[j] * ca + SY[j] * sa) / gl) > 0.75) ok = true;
+            }
+            if (ok) hit++;
+          }
+          if (hit > best) { best = hit; br = r; }
+        }
+        return { s: best / 48, r: br };
+      };
+      const cands = [];
+      for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const i = y * w + x; if (as[i] > 0 && as[i] >= am[i]) cands.push(i); }
+      cands.sort((a, b) => as[b] - as[a]);
+      const hc = [];
+      for (const i of cands.slice(0, 400)) {
+        const x = i % w, y = (i / w) | 0;
+        if (hc.some(c => Math.hypot(x - c.x, y - c.y) < Rt * 1.1)) continue;
+        const sp = support(x, y);
+        if (sp.s >= 0.42) hc.push({ x, y, r: sp.r, s: sp.s });
+        if (hc.length > 300) break;
+      }
+      // merge: drop oversized blob-coins that Hough splits; add Hough coins nobody covers
+      const keep = [];
+      for (const c of coins) {
+        const inside = hc.filter(q => Math.hypot(q.x - c.x, q.y - c.y) < c.r);
+        if (c.r > Rt * 1.3 && inside.length >= 2) continue;
+        if (c.r > Rt * 1.3 && inside.length === 1) { keep.push({ x: inside[0].x, y: inside[0].y, r: inside[0].r * 0.95, hough: true }); continue; }
+        keep.push(c);
+      }
+      for (const q of hc) {
+        if (keep.some(c => Math.hypot(q.x - c.x, q.y - c.y) < (c.r * 1.05 + q.r) * 0.72)) continue;
+        // centre must look like a coin, not bare surface: inside the colour mask, or very strong rim support
+        if (mask[q.y * w + q.x] ? q.s < 0.55 : q.s < 0.75) continue;
+        keep.push({ x: q.x, y: q.y, r: q.r * 0.95, hough: true });
+      }
+      coins.length = 0; coins.push(...keep);
     }
     // better radius: walk rays out from the centre until leaving the coin (or entering a neighbour's half)
     for (const c of coins) {
@@ -322,7 +392,8 @@
         }
         if (d > 0) ex.push(d);
       }
-      if (ex.length >= 6) { const so = ex.slice().sort((p, q) => p - q); c.rr = so[Math.floor(so.length * 0.3)]; } else c.rr = c.r * 1.05;
+      if (c.hough) c.rr = c.r / 0.95 * 1.05;
+      else if (ex.length >= 6) { const so = ex.slice().sort((p, q) => p - q); c.rr = so[Math.floor(so.length * 0.3)]; } else c.rr = c.r * 1.05;
     }
     // refine centre + radius: strongest brightness edge along each ray, then a robust circle fit
     const gAt = (x, y) => { const px = Math.max(0, Math.min(w - 1, Math.round(x))), py = Math.max(0, Math.min(h - 1, Math.round(y))); return gray[py * w + px]; };

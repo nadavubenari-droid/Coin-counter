@@ -1,5 +1,5 @@
-const V = "cc-v8";
-const FILES = ["./", "index.html", "app.js?v=8", "detect.js?v=8", "refs.js?v=8", "worker.js?v=8", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
+const V = "cc-v9";
+const FILES = ["./", "index.html", "app.js?v=9", "detect.js?v=9", "refs.js?v=9", "worker.js?v=9", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 // network first, bypassing the HTTP cache, so updates show up right away; cache is the offline fallback
