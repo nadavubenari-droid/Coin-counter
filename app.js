@@ -97,7 +97,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=28");
+  worker = new Worker("worker.js?v=29");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -610,7 +610,7 @@ $("ghSetup").onclick = async () => {
   restoreLearning();
   // which detector is active? (trained model if model/coins.onnx exists)
   const id = ++reqId;
-  pending.set(id, { res: r => { $("engine").textContent = r && r.model ? "מנוע זיהוי: מודל YOLO מ-Colab ✓" : "מנוע זיהוי: מודל מובנה, מאומן על התמונות שלך ✓"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
+  pending.set(id, { res: r => { $("engine").textContent = r && r.model ? "מנוע זיהוי: מודל מובנה + מודל Colab, משולבים ✓" : "מנוע זיהוי: מודל מובנה, מאומן על התמונות שלך ✓"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
   getWorker().postMessage({ id, probe: true });
 })();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
