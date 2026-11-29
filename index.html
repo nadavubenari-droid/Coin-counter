@@ -101,6 +101,8 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .c05{background:radial-gradient(circle at 35% 30%,#f7da82,#b98f2c 72%)}
 .c1,.c2,.c5{background:radial-gradient(circle at 35% 30%,#fafbfc,#9aa1a8 75%);color:#2b3035}
 .c10{background:radial-gradient(circle,#efc860 0 47%,#b38a2e 52%,#e9ecef 56%,#9aa1a8 100%)}
+.train{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:8px;justify-items:start}
+.tsm{font-size:14px;margin:0}
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#16181b;color:#fff;padding:10px 16px;border-radius:12px;font-size:15px;z-index:20}
 .modal{position:fixed;inset:0;background:#000a;display:grid;place-items:center;z-index:30;padding:16px}
 .modal div{background:var(--card);color:var(--ink);border-radius:16px;padding:18px;max-width:360px;width:100%}
@@ -129,7 +131,9 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .chint{margin:8px 0 0;font-size:13px;color:#ccc;text-align:center}
 .chk{display:inline-block;background:#fff4d6;color:#5a4100;border-radius:8px;padding:1px 7px;font-size:13px;margin-top:3px}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
-@media print{.foot,.noprint,.toast{display:none!important}body{background:#fff}.wrap{padding:0}.rep{border:0;padding:0}}
+@media print{.foot,.noprint,.train{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:8px;justify-items:start}
+.tsm{font-size:14px;margin:0}
+.toast{display:none!important}body{background:#fff}.wrap{padding:0}.rep{border:0;padding:0}}
 </style>
 </head>
 <body>
@@ -151,6 +155,11 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
   </div>
   <h2>תמונות בספירה</h2>
   <div class="list" id="list"></div>
+  <div class="train">
+    <div class="mut" id="engine">מנוע זיהוי: בודק…</div>
+    <button type="button" id="exportTrain">ייצוא לאימון המודל</button>
+    <p class="mut tsm">מייצא את התמונות השמורות עם הסימונים שלהן (אחרי שתיקנתם), לאימון המודל ב-Colab. תמונות עם ⚠ לא נכללות.</p>
+  </div>
 </section>
 
 <!-- CAMERA (burst) -->
@@ -206,6 +215,6 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 
 <div class="foot hide" id="fReport"><button id="pBack">חזרה</button><button id="pShare">שתף</button><button class="pri" id="pPrint">הדפס</button></div>
 
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

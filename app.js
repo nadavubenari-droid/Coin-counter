@@ -94,7 +94,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=10");
+  worker = new Worker("worker.js?v=11");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -435,11 +435,71 @@ $("pShare").onclick = async () => {
   }
 };
 
+/* ---------- training export (zip: images/, labels/ in YOLO format, coins/<type>/ cut-outs) ---------- */
+const CRC = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function zip(files) { // STORE-only zip
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint32(14, crc, true); lh.setUint32(18, sz, true); lh.setUint32(22, sz, true); lh.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(lh.buffer), name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint32(16, crc, true); ch.setUint32(20, sz, true); ch.setUint32(24, sz, true); ch.setUint16(28, name.length, true); ch.setUint32(42, off, true);
+    cen.push(new Uint8Array(ch.buffer), name);
+    off += 30 + name.length + sz;
+  }
+  const cs = cen.reduce((p, c) => p + c.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cs, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], { type: "application/zip" });
+}
+$("exportTrain").onclick = async () => {
+  const ok = photos.filter(p => !p.check && p.coins.length);
+  if (!ok.length) { toast("אין עדיין תמונות מאושרות לייצוא"); return; }
+  const tt = document.createElement("div"); tt.className = "toast"; document.body.append(tt);
+  const files = []; let nc = 0;
+  for (const [pi, p] of ok.entries()) {
+    tt.textContent = `מכין ${pi + 1} מתוך ${ok.length}…`;
+    const id = p.id;
+    files.push({ name: `images/${id}.jpg`, data: new Uint8Array(await p.blob.arrayBuffer()) });
+    const lines = p.coins.map(c => {
+      const ci = D.findIndex(d => d.k === c.d), r = c.r || 0.04;
+      const x0 = Math.max(0, c.x - r), x1 = Math.min(1, c.x + r), y0 = Math.max(0, c.y - (r * p.w) / p.h), y1 = Math.min(1, c.y + (r * p.w) / p.h);
+      return `${ci} ${((x0 + x1) / 2).toFixed(6)} ${((y0 + y1) / 2).toFixed(6)} ${(x1 - x0).toFixed(6)} ${(y1 - y0).toFixed(6)}`;
+    });
+    files.push({ name: `labels/${id}.txt`, data: new TextEncoder().encode(lines.join("\n") + "\n") });
+    try {
+      const bm = await loadBitmap(p.blob);
+      for (const [k, c] of p.coins.entries()) {
+        const r = (c.r || 0) * bm.width * 1.04; if (r < 20 || k >= 60) continue;
+        const S2 = Math.min(256, Math.round(2 * r)), cv = document.createElement("canvas"); cv.width = cv.height = S2;
+        const x = cv.getContext("2d"); x.beginPath(); x.arc(S2 / 2, S2 / 2, S2 / 2, 0, 7); x.clip();
+        x.drawImage(bm, c.x * bm.width - r, c.y * bm.height - r, 2 * r, 2 * r, 0, 0, S2, S2);
+        const b = await new Promise(res => cv.toBlob(res, "image/png"));
+        files.push({ name: `coins/${c.d}/${id}_${k}.png`, data: new Uint8Array(await b.arrayBuffer()) }); nc++;
+      }
+    } catch {}
+  }
+  const blob = zip(files), name = `coin-training-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.zip`;
+  tt.remove();
+  const file = new File([blob], name, { type: "application/zip" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] }) && confirm("לשתף את הקובץ (למשל לדרייב)? ביטול = הורדה לטלפון")) { await navigator.share({ files: [file] }); return; }
+  } catch (e) { if (e && e.name === "AbortError") return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+  toast(`נשמר ${name}: ${ok.length} תמונות, ${nc} מטבעות`);
+};
+
 /* ---------- start ---------- */
 (async () => {
   db = await openDB();
   photos = ((await dbAll()) || []).sort((a, b) => a.t - b.t);
   renderHome();
+  // which detector is active? (trained model if model/coins.onnx exists)
+  const id = ++reqId;
+  pending.set(id, { res: r => { $("engine").textContent = r && r.model ? "מנוע זיהוי: מודל מאומן ✓" : "מנוע זיהוי: בסיסי (עוד אין מודל מאומן)"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: בסיסי"; } });
+  getWorker().postMessage({ id, probe: true });
 })();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 }
