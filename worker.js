@@ -1,4 +1,4 @@
-importScripts("refs.js?v=32", "mlp.js?v=32", "gbt.js?v=32", "detect.js?v=32");
+importScripts("refs.js?v=33", "mlp.js?v=33", "gbt.js?v=33", "detect.js?v=33");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -54,7 +54,12 @@ function engraving(res, probs) {
     if (hasP) for (const k in c.gprob) S[k] += 0.6 * c.gprob[k]; else S[c.d] += 0.5;
     if (c.both) S[c.d] += 0.25;
     const order = Object.entries(S).sort((a, b) => b[1] - a[1]).map(e => e[0]);
-    const d = order.find(k => allowedLook(c, k)) || c.d;
+    // a very sure engraving outranks the outline test (12 corners are hard to see on small or tilted coins)
+    const ok = k => allowedLook(c, k) || (k === "5" && p[4] >= 0.9 && allowedLook(Object.assign({}, c, { not12: false }), k));
+    // switching between brass and silver (or to/from the two-tone 10) needs a very sure engraving: colour is strong evidence too
+    const fam = k => CLS[k];
+    const okFam = k => fam(k) === fam(c.d) || p[CLASSES.indexOf(k)] >= 0.95;
+    const d = order.find(k => ok(k) && okFam(k)) || c.d;
     c.eng = CLASSES[p.indexOf(Math.max(...p))]; c.engP = Math.max(...p);
     if (d !== c.d) { c.d = d; c.cls = CLS[d]; c.byEngraving = true; }
   });
@@ -126,7 +131,7 @@ function sizeCheck(res) {
       for (let i = cs.length - 1; i >= 0; i--) if (!res.coins.includes(cs[i])) cs.splice(i, 1);
     }
     for (const c of cs) {
-      if (c.cls === "G" || c.d === "10" || (c.d === "5" && c.is12)) continue; // 12 corners seen: that is a 5, whatever the size
+      if (c.cls === "G" || c.d === "10" || (c.d === "5" && c.is12) || (c.eng === c.d && c.engP >= 0.85)) continue; // a sure engraving wins over size // 12 corners seen: that is a 5, whatever the size
       const mm = c.r / s, err = d => Math.abs(Math.log(mm / MM[d]));
       const fits = ["1", "2", "5"].filter(d => !(d === "5" && c.not12 && !c.is12));
       const best = fits.sort((a, b) => err(a) - err(b))[0];
@@ -145,8 +150,8 @@ function allowedLook(c, d) { return LOOK(c, d); }
 const LOOK = (c, d) => {
     if (d === "10" && c.twoTone === false) return false;                       // 10 sheqel = gold core in a silver ring
     if (d !== "10" && c.twoTone && (c.bIn - c.bRing) > 14) return false;
-    if ((d === "0.1" || d === "0.5") && c.gam != null && c.gam < 0.15 && !c.twoTone) return false; // grey coin is not brass
-    if ((d === "1" || d === "2" || d === "5") && c.gam != null && c.gam > 0.85) return false;       // yellow coin is not silver
+    if ((d === "0.1" || d === "0.5") && c.gam != null && c.gam < 0.08 && c.bIn < 4 && !c.twoTone) return false; // plainly grey: not brass
+    if ((d === "1" || d === "2" || d === "5") && c.gam != null && c.gam > 0.92) return false;       // yellow coin is not silver
     if (d === "5" && c.is12 === false && c.not12) return false;                // round outline: not the 12-sided 5
     return true;
 };
