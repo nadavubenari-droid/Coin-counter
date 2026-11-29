@@ -100,7 +100,68 @@
   }
   const median = a => { if (!a.length) return 0; const s = Float64Array.from(a).sort(); return s[s.length >> 1]; };
 
-  function detectCoins(rgba, w, h) {
+  // ---- engraving templates: rotation-free match of the coin's relief pattern (polar unwrap + circular correlation)
+  const NA = 72, NR = 20;
+  const COS = new Float64Array(NA * NA), SIN = new Float64Array(NA * NA);
+  for (let k = 0; k < NA; k++) for (let j = 0; j < NA; j++) { COS[k * NA + j] = Math.cos((2 * Math.PI * k * j) / NA); SIN[k * NA + j] = Math.sin((2 * Math.PI * k * j) / NA); }
+  function polarDesc(field, w, h, x, y, r) {
+    const p = new Float32Array(NR * NA);
+    for (let i = 0; i < NR; i++) {
+      const rr = r * (0.15 + (0.7 * i) / (NR - 1));
+      let m = 0;
+      for (let j = 0; j < NA; j++) {
+        const a = (2 * Math.PI * j) / NA, cx = x + rr * Math.cos(a), cy = y + rr * Math.sin(a), o = r * 0.03;
+        let v = 0;
+        for (const [ox, oy] of [[0, 0], [o, 0], [-o, 0], [0, o], [0, -o], [o, o], [-o, -o], [o, -o], [-o, o]]) {
+          const fx = cx + ox, fy = cy + oy;
+          const x0 = Math.max(0, Math.min(w - 2, Math.floor(fx))), y0 = Math.max(0, Math.min(h - 2, Math.floor(fy))), ax = Math.max(0, Math.min(1, fx - x0)), ay = Math.max(0, Math.min(1, fy - y0));
+          const i0 = y0 * w + x0;
+          v += (field[i0] * (1 - ax) + field[i0 + 1] * ax) * (1 - ay) + (field[i0 + w] * (1 - ax) + field[i0 + w + 1] * ax) * ay;
+        }
+        p[i * NA + j] = v; m += v;
+      }
+      m /= NA; for (let j = 0; j < NA; j++) p[i * NA + j] -= m;
+    }
+    let ss = 0; for (let i = 0; i < p.length; i++) ss += p[i] * p[i];
+    const sd = Math.sqrt(ss / p.length) + 1e-6; for (let i = 0; i < p.length; i++) p[i] /= sd;
+    return p;
+  }
+  function rowsDFT(p) { // -> [re, im] per row, NA bins
+    const re = new Float64Array(NR * NA), im = new Float64Array(NR * NA);
+    for (let i = 0; i < NR; i++) for (let k = 0; k < NA; k++) {
+      let sr = 0, si = 0; const o = i * NA, ko = k * NA;
+      for (let j = 0; j < NA; j++) { const v = p[o + j]; sr += v * COS[ko + j]; si -= v * SIN[ko + j]; }
+      re[o + k] = sr; im[o + k] = si;
+    }
+    return { re, im };
+  }
+  function corrMax(Q, R) {
+    const cr = new Float64Array(NA), ci = new Float64Array(NA);
+    for (let i = 0; i < NR; i++) for (let k = 0; k < NA; k++) {
+      const o = i * NA + k; // Q * conj(R)
+      cr[k] += Q.re[o] * R.re[o] + Q.im[o] * R.im[o]; ci[k] += Q.im[o] * R.re[o] - Q.re[o] * R.im[o];
+    }
+    let best = -1e9;
+    for (let j = 0; j < NA; j++) { let v = 0; for (let k = 0; k < NA; k++) v += cr[k] * COS[k * NA + j] - ci[k] * SIN[k * NA + j]; if (v > best) best = v; }
+    return best / (NA * NA * NR);
+  }
+  let REFS = null, EXTRA = null, EXTRA_KEY = "";
+  const decode = ([d, b64]) => {
+      const bin = typeof atob === "function" ? atob(b64) : Buffer.from(b64, "base64").toString("binary");
+      const p = new Float32Array(NR * NA); for (let i = 0; i < p.length; i++) p[i] = ((bin.charCodeAt(i) << 24) >> 24) / 32;
+      return { d, F: rowsDFT(p) };
+  };
+  function refs(extra) {
+    if (!REFS && root.COIN_REFS) REFS = root.COIN_REFS.map(decode);
+    const key = extra && extra.length ? extra.length + ":" + extra[extra.length - 1][1].slice(0, 24) : "";
+    if (key !== EXTRA_KEY) { EXTRA_KEY = key; EXTRA = extra && extra.length ? extra.filter(e => MM[e[0]] && typeof e[1] === "string").map(decode) : null; }
+    const all = (REFS || []).concat(EXTRA || []);
+    return all.length ? all : null;
+  }
+  function enc(p) { let s = ""; for (let i = 0; i < p.length; i++) s += String.fromCharCode(Math.max(-127, Math.min(127, Math.round(p[i] * 32))) & 255); return typeof btoa === "function" ? btoa(s) : Buffer.from(s, "binary").toString("base64"); }
+
+  function detectCoins(rgba, w, h, opts) {
+    opts = opts || {};
     const N = w * h;
     let R = new Float32Array(N), G = new Float32Array(N), B = new Float32Array(N);
     for (let i = 0; i < N; i++) { R[i] = rgba[4 * i]; G[i] = rgba[4 * i + 1]; B[i] = rgba[4 * i + 2]; }
@@ -343,6 +404,31 @@
       const gold = b > 30 || (b > 11 && hue > 62);
       c.cls = twoTone ? "B" : gold ? "G" : "S";
     }
+    // engraving match per coin (only where the coin is big enough to show its relief)
+    const R0s = refs(opts.extraRefs);
+    let gsm = null;
+    if (R0s || opts.wantDesc || opts.wantB64) { // relief field from the un-blurred image
+      const g0 = new Float32Array(N); gsm = new Float32Array(N);
+      for (let i = 0; i < N; i++) g0[i] = 0.299 * rgba[4 * i] + 0.587 * rgba[4 * i + 1] + 0.114 * rgba[4 * i + 2];
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        const gx = g0[i - w + 1] + 2 * g0[i + 1] + g0[i + w + 1] - g0[i - w - 1] - 2 * g0[i - 1] - g0[i + w - 1];
+        const gy = g0[i + w - 1] + 2 * g0[i + w] + g0[i + w + 1] - g0[i - w - 1] - 2 * g0[i - w] - g0[i - w + 1];
+        gsm[i] = Math.sqrt(gx * gx + gy * gy);
+      }
+    }
+    for (const c of coins) {
+      const r = c.fr || c.rr / 1.1;
+      if (opts.wantDesc) c.desc = polarDesc(gsm, w, h, c.x, c.y, r);
+      if (opts.wantB64 && r >= 45) c.db = enc(polarDesc(gsm, w, h, c.x, c.y, r));
+      if (!R0s || r < 45) continue;
+      const tb = {};
+      for (const s of [0.92, 1, 1.08]) {
+        const Q = rowsDFT(polarDesc(gsm, w, h, c.x, c.y, r * s));
+        for (const rf of R0s) { const v = corrMax(Q, rf.F); if (!(v <= tb[rf.d])) tb[rf.d] = v; }
+      }
+      c.tm = tb;
+    }
     // size: find px-per-mm scale that best explains all radii given colour classes
     const rs = coins.map(c => c.rr);
     const lo = Math.min(...rs) / 15, hi = Math.max(...rs) / 8;
@@ -354,7 +440,9 @@
       const lab = coins.map(c => {
         const sl = sc * (1 + gq * (c.y / h - 0.5));
         let best = 1e9, bd = null;
-        for (const d of (c.cls === "S" && c.is12 ? ["5"] : c.cls === "S" && c.not12 ? ["1", "2"] : ALLOWED[c.cls])) { const e = Math.abs(Math.log(c.rr / (sl * MM[d] / 2))); if (e < best) { best = e; bd = d; } }
+        const opts2 = c.cls === "S" && c.is12 ? ["5"] : c.cls === "S" && c.not12 ? ["1", "2"] : ALLOWED[c.cls];
+        const tmax = c.tm ? Math.max(...opts2.map(d => c.tm[d] || 0)) : 0;
+        for (const d of opts2) { const e = Math.abs(Math.log(c.rr / (sl * MM[d] / 2))) + (c.tm ? 0.6 * (tmax - (c.tm[d] || 0)) : 0); if (e < best) { best = e; bd = d; } }
         cost += best; return bd;
       });
       costs.push({ cost, lab: lab.join(","), arr: lab });
@@ -363,8 +451,11 @@
     const best = costs[0];
     coins.forEach((c, i) => (c.d = best.arr[i]));
     const tol = 0.012 * coins.length + 0.01;
-    const uncertain = costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12)) || coins.every(c => c.cls === "G");
-    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12 })), uncertain };
+    // engraving evidence can settle what size alone cannot (e.g. a photo of only gold coins)
+    const mg = coins.filter(c => c.tm && ALLOWED[c.cls].length > 1).map(c => { const o = ALLOWED[c.cls].filter(d => d !== c.d).map(d => c.tm[d] || 0); return (c.tm[c.d] || 0) - Math.max(...o); });
+    const tmSure = mg.length > 0 && mg.reduce((p, q) => p + q, 0) / mg.length > 0.12 && Math.min(...mg) > -0.03;
+    const uncertain = (costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) && !tmSure) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12) && !tmSure) || (coins.every(c => c.cls === "G") && !tmSure);
+    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db })), uncertain };
   }
   root.detectCoins = detectCoins;
   if (typeof module !== "undefined") module.exports = { detectCoins };

@@ -94,14 +94,22 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=7");
+  worker = new Worker("worker.js?v=8");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
 }
+// coins the user labelled (or confirmed by picking a type) teach the engraving matcher
+let myRefs = [];
+try { myRefs = JSON.parse(localStorage.getItem("cc-refs") || "[]"); } catch {}
+function learn(list) {
+  if (!list.length) return;
+  myRefs = myRefs.concat(list).slice(-80);
+  try { localStorage.setItem("cc-refs", JSON.stringify(myRefs)); } catch { myRefs = myRefs.slice(-30); try { localStorage.setItem("cc-refs", JSON.stringify(myRefs)); } catch {} }
+}
 const runDetect = (data, w, h) => new Promise((res, rej) => {
   const id = ++reqId; pending.set(id, { res, rej });
-  getWorker().postMessage({ id, buf: data.buffer, w, h }, [data.buffer]);
+  getWorker().postMessage({ id, buf: data.buffer, w, h, extra: myRefs }, [data.buffer]);
 });
 async function loadBitmap(file) {
   try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
@@ -127,7 +135,7 @@ async function analyzeFile(f, forced) {
   try {
     const cv = drawScaled(bm, 800), im = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height);
     const r = await runDetect(im.data, cv.width, cv.height);
-    o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls }));
+    o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null }));
     o.uncertain = r.uncertain;
     const cl = new Set(o.coins.map(c => c.cls));
     if (r.failed) o.note = "קשה להבדיל בין המטבעות לרקע. נסו לצלם על משטח בצבע שונה מהמטבעות.";
@@ -140,7 +148,7 @@ async function analyzeFile(f, forced) {
       } else if (only !== "B") { o.mode = null; o.note = only === "G" ? "כל המטבעות זהובים. בחרו למעלה אם הם 10 אגורות או ½ שקל." : "כל המטבעות כסופים. בחרו למעלה אם הם 1, 2 או 5 שקלים."; }
     } else if (o.uncertain) o.note = "בדקו שסוגי המטבעות נכונים, ותקנו בהקשה אם צריך.";
     o.check = o.mode === null;
-    if (forced && by[forced] && o.coins.length) { o.coins.forEach(c => (c.d = forced)); o.mode = forced; o.note = ""; o.check = false; }
+    if (forced && by[forced] && o.coins.length) { o.coins.forEach(c => (c.d = forced)); o.mode = forced; o.note = ""; o.check = false; o.taught = true; }
   } catch { o.note = "הזיהוי נכשל. אפשר לסמן את המטבעות בהקשה."; }
   return o;
 }
@@ -232,7 +240,8 @@ $("camReport").onclick = async () => {
 document.addEventListener("visibilitychange", () => { if (document.hidden && stream) { /* keep it simple: close camera when app goes to background */ stopCamera(); history.back(); } });
 
 async function savePhoto(o) {
-  const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls }));
+  const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls, db: c.db || null }));
+  learn(coins.filter(c => c.db && (o.taught || (c.a && c.d !== c.a))).map(c => [c.d, c.db]));
   if (o.isNew) {
     const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: o.blob, w: o.w, h: o.h, coins, check: !!o.check };
     photos.push(p); urls.set(p.id, o.url); await dbPut(p);
@@ -268,7 +277,7 @@ function medR() { const rs = cur.coins.map(c => c.r).filter(Boolean).sort((a, b)
 $("chips").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b || !cur || !cur.coins.length) return;
   snap(); const k = b.dataset.k;
-  cur.mode = k;
+  cur.mode = k; cur.taught = k !== "auto";
   if (k === "auto") cur.coins.forEach(c => { if (c.a) c.d = c.a; });
   else {
     cur.coins.forEach(c => (c.d = k));
