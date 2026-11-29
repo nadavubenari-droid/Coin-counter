@@ -1,4 +1,4 @@
-importScripts("refs.js?v=20", "mlp.js?v=20", "gbt.js?v=20", "detect.js?v=20");
+importScripts("refs.js?v=21", "mlp.js?v=21", "gbt.js?v=21", "detect.js?v=21");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -96,7 +96,7 @@ function areaResize(src, W, H, tw, th) {
 }
 
 self.onmessage = async e => {
-  const { id, buf, extra, probe } = e.data;
+  const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
   if (probe) { const s = await loadModel(); self.postMessage({ id, ok: true, res: { model: !!s } }); return; }
   try {
@@ -106,7 +106,7 @@ self.onmessage = async e => {
     let r = null;
     if (sess) { try { r = await detectML(sess, rgba, w, h); } catch (err) { r = null; } }
     if (!r) {
-      r = self.detectCoins(rgba, w, h, { wantB64: true, extraRefs: extra });
+      r = self.detectCoins(rgba, w, h, { wantB64: true, extraRefs: extra, mine });
       r.coins.forEach(c => { delete c.tm; delete c.desc; });
     }
     self.postMessage({ id, ok: true, res: r });

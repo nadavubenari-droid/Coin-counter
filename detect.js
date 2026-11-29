@@ -530,6 +530,7 @@
             pk.push(i);
           }
           const KEYS = ["0.1", "0.5", "1", "2", "5", "10"];
+          const MINE = (opts.mine || []).filter(m => Array.isArray(m) && Array.isArray(m[1]) && m[1].length === 38);
           const lr = pk.map(i => Math.log(cands[i].r)), mlr = median(lr);
           const med = GBT.rel.map(k => median(pk.map(i => feats[i][k])));
           coins.length = 0;
@@ -541,7 +542,20 @@
             let b2 = 0; for (let k = 1; k < p2.length; k++) if (p2[k] > p2[b2]) b2 = k;
             let d = KEYS[GBT.s2.classes[b2]];
             if ((b1 === 4 || b1 === 6) && p1[b1] > 0.5) d = KEYS[b1 - 1]; // types missing from the real training photos
-            coins.push({ x: cands[i].x, y: cands[i].y, r: cands[i].r * 0.95, hough: true, gd: d, gp: 1 - p1[0] });
+            // instant learning: the user's own corrected coins (nearest neighbours) can overrule the model
+            let drop = false;
+            if (MINE.length >= 3) {
+              const sc = z.map((_, q) => (q < 6 ? 0.3 : q === 6 ? 0.08 : q < 14 ? GBT.sd[GBT.rel[q - 7]] : GBT.sd[q - 14]) || 1);
+              const nn = MINE.map(m => { let s2 = 0; for (let q = 0; q < z.length; q++) { const t = (z[q] - m[1][q]) / sc[q]; s2 += t * t; } return [Math.sqrt(s2 / z.length), m[0]]; }).sort((a, b) => a[0] - b[0]).slice(0, 5);
+              const close = nn.filter(o => o[0] < 0.55);
+              if (close.length >= 2) {
+                const vote = {}; for (const [dd, lab] of close) vote[lab] = (vote[lab] || 0) + 1 / (dd + 0.05);
+                const top = Object.entries(vote).sort((a, b) => b[1] - a[1])[0];
+                const tot = Object.values(vote).reduce((p, q) => p + q, 0);
+                if (top[1] / tot > 0.6) { if (top[0] === "x") drop = true; else d = top[0]; }
+              }
+            }
+            if (!drop) coins.push({ x: cands[i].x, y: cands[i].y, r: cands[i].r * 0.95, hough: true, gd: d, gp: 1 - p1[0], fv: z.map(v => +v.toFixed(4)) });
           });
           const lowC = coins.filter(c => c.gp < 0.75).length;
           messy = coins.length > 0 && lowC > coins.length * 0.2;
@@ -724,7 +738,7 @@
     const mg = coins.filter(c => c.tm && ALLOWED[c.cls].length > 1).map(c => { const o = ALLOWED[c.cls].filter(d => d !== c.d).map(d => c.tm[d] || 0); return (c.tm[c.d] || 0) - Math.max(...o); });
     const tmSure = mg.length > 0 && mg.reduce((p, q) => p + q, 0) / mg.length > 0.12 && Math.min(...mg) > -0.03;
     const uncertain = (costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) && !tmSure) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12) && !tmSure) || (coins.every(c => c.cls === "G") && !tmSure);
-    return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db })), uncertain };
+    return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db, fv: c.fv })), uncertain };
   }
   root.detectCoins = detectCoins;
   if (typeof module !== "undefined") module.exports = { detectCoins };

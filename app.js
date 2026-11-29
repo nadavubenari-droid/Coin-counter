@@ -94,10 +94,20 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=20");
+  worker = new Worker("worker.js?v=21");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
+}
+// instant learning: coins the user reviewed (type confirmed/corrected, or deleted as "not a coin")
+let myCoins = [];
+try { myCoins = JSON.parse(localStorage.getItem("cc-mine") || "[]"); } catch {}
+function showLearned() { const el = document.getElementById("learned"); if (el) el.textContent = myCoins.length ? `למידה מיידית: ${myCoins.length} מטבעות שבדקתם משפרים את הזיהוי בטלפון הזה` : "למידה מיידית: כל תמונה שתתקנו תשפר מיד את הזיהוי"; }
+function learnCoins(list) {
+  if (!list.length) return;
+  myCoins = myCoins.concat(list).slice(-500);
+  try { localStorage.setItem("cc-mine", JSON.stringify(myCoins)); } catch { myCoins = myCoins.slice(-200); try { localStorage.setItem("cc-mine", JSON.stringify(myCoins)); } catch {} }
+  showLearned();
 }
 // coins the user labelled (or confirmed by picking a type) teach the engraving matcher
 let myRefs = [];
@@ -109,7 +119,7 @@ function learn(list) {
 }
 const runDetect = (data, w, h, tw, th) => new Promise((res, rej) => {
   const id = ++reqId; pending.set(id, { res, rej });
-  getWorker().postMessage({ id, buf: data.buffer, w, h, tw: tw || w, th: th || h, extra: myRefs }, [data.buffer]);
+  getWorker().postMessage({ id, buf: data.buffer, w, h, tw: tw || w, th: th || h, extra: myRefs, mine: myCoins }, [data.buffer]);
 });
 async function loadBitmap(file) {
   try { return await createImageBitmap(file, { imageOrientation: "from-image", colorSpaceConversion: "none" }); }
@@ -150,7 +160,7 @@ async function analyzeFile(f, forced) {
     const k = Math.min(1, 800 / Math.max(sw, sh)), cvw = Math.round(sw * k), cvh = Math.round(sh * k);
     const r = await runDetect(im.data, sw, sh, cvw, cvh);
     const cv = { width: cvw, height: cvh };
-    o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null }));
+    o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null, fv: c.fv || null }));
     o.uncertain = r.uncertain;
     const cl = new Set(o.coins.map(c => c.cls));
     if (r.messy) { o.note = "התמונה עמוסה מדי לזיהוי אמין: רקע מעוצב (כמו שטרות) או מטבעות בערימה. פזרו את המטבעות בשכבה אחת על משטח חלק וצלמו שוב, או תקנו בהקשה."; o.check = true; }
@@ -256,7 +266,10 @@ $("camReport").onclick = async () => {
 document.addEventListener("visibilitychange", () => { if (document.hidden && stream) { /* keep it simple: close camera when app goes to background */ stopCamera(); history.back(); } });
 
 async function savePhoto(o) {
-  const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls, db: c.db || null }));
+  const coins = o.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls, db: c.db || null, fv: c.fv || null }));
+  // a photo the user touched (picked a type, fixed or deleted a coin) counts as reviewed: learn from all of it
+  const reviewed = o.taught || (o.removed && o.removed.length) || o.coins.some(c => c.a && c.d !== c.a) || !o.isNew;
+  if (reviewed) learnCoins(coins.filter(c => c.fv).map(c => [c.d, c.fv]).concat((o.removed || []).map(fv => ["x", fv])));
   learn(coins.filter(c => c.db && (o.taught || (c.a && c.d !== c.a))).map(c => [c.d, c.db]));
   if (o.isNew) {
     const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: o.blob, w: o.w, h: o.h, coins, check: !!o.check };
@@ -313,7 +326,7 @@ function showPop(x, y, i) {
 $("pop").addEventListener("click", e => {
   e.stopPropagation(); const b = e.target.closest("button"); if (!b || !popAt) return;
   snap();
-  if (b.dataset.del) cur.coins.splice(popAt.i, 1);
+  if (b.dataset.del) { const gone = cur.coins.splice(popAt.i, 1)[0]; if (gone && gone.fv && gone.a) (cur.removed = cur.removed || []).push(gone.fv); }
   else if (popAt.i != null) cur.coins[popAt.i].d = b.dataset.k;
   else cur.coins.push({ x: popAt.x, y: popAt.y, r: medR(), d: b.dataset.k, a: null });
   hidePop(); renderReview();
@@ -496,6 +509,7 @@ $("exportTrain").onclick = async () => {
       }
     } catch {}
   }
+  files.push({ name: "personal.json", data: new TextEncoder().encode(JSON.stringify({ coins: myCoins })) });
   const blob = zip(files), name = `coin-training-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.zip`;
   tt.remove();
   const file = new File([blob], name, { type: "application/zip" });
@@ -505,6 +519,14 @@ $("exportTrain").onclick = async () => {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
   toast(`נשמר ${name}: ${ok.length} תמונות, ${nc} מטבעות`);
 };
+
+$("resetLearn").onclick = () => {
+  if (!confirm("למחוק את כל מה שהאפליקציה למדה מהתיקונים שלך בטלפון הזה?")) return;
+  myCoins = []; myRefs = [];
+  try { localStorage.removeItem("cc-mine"); localStorage.removeItem("cc-refs"); } catch {}
+  showLearned(); toast("הלמידה האישית אופסה");
+};
+showLearned();
 
 /* ---------- start ---------- */
 (async () => {
