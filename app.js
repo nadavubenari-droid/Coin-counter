@@ -1,0 +1,309 @@
+"use strict";
+{
+const D = [
+  { k: "0.1", a: 10, n: "10 אגורות", t: "10אג", c: "c01", cls: "G" },
+  { k: "0.5", a: 50, n: "½ שקל", t: "½", c: "c05", cls: "G" },
+  { k: "1", a: 100, n: "1 שקל", t: "1", c: "c1", cls: "S" },
+  { k: "2", a: 200, n: "2 שקלים", t: "2", c: "c2", cls: "S" },
+  { k: "5", a: 500, n: "5 שקלים", t: "5", c: "c5", cls: "S" },
+  { k: "10", a: 1000, n: "10 שקלים", t: "10", c: "c10", cls: "B" }];
+const by = Object.fromEntries(D.map(d => [d.k, d]));
+const $ = id => document.getElementById(id);
+const money = a => (a / 100).toFixed(2) + " ₪";
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sumA = coins => coins.reduce((s, c) => s + by[c.d].a, 0);
+const counts = coins => { const n = {}; D.forEach(d => (n[d.k] = 0)); coins.forEach(c => n[c.d]++); return n; };
+
+/* ---------- storage (IndexedDB, falls back to memory) ---------- */
+let db = null;
+function openDB() {
+  return new Promise(res => {
+    try {
+      const r = indexedDB.open("coin-counter", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("photos", { keyPath: "id" });
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => res(null);
+    } catch { res(null); }
+  });
+}
+const tx = (mode, fn) => new Promise(res => {
+  if (!db) return res(null);
+  const t = db.transaction("photos", mode), st = t.objectStore("photos"), out = fn(st);
+  t.oncomplete = () => res(out && out.result); t.onerror = () => res(null);
+});
+const dbAll = () => tx("readonly", s => s.getAll());
+const dbPut = p => tx("readwrite", s => s.put(p));
+const dbDel = id => tx("readwrite", s => s.delete(id));
+const dbClear = () => tx("readwrite", s => s.clear());
+let lastChoice = {};
+try { lastChoice = JSON.parse(localStorage.getItem("cc-last") || "{}"); } catch {}
+const saveLast = () => { try { localStorage.setItem("cc-last", JSON.stringify(lastChoice)); } catch {} };
+
+let photos = [];
+const urls = new Map();
+const urlOf = p => { if (!urls.has(p.id)) urls.set(p.id, URL.createObjectURL(p.blob)); return urls.get(p.id); };
+
+/* ---------- views ---------- */
+function show(v, push) {
+  for (const s of ["home", "review", "report"]) $(s).classList.toggle("hide", s !== v);
+  $("fHome").classList.toggle("hide", v !== "home");
+  $("fReview").classList.toggle("hide", v !== "review");
+  $("fReport").classList.toggle("hide", v !== "report");
+  if (push && v !== "home") history.pushState({ v }, "");
+  scrollTo(0, 0);
+}
+addEventListener("popstate", () => { cur = null; show("home"); renderHome(); });
+function toast(t) {
+  const el = document.createElement("div"); el.className = "toast"; el.textContent = t;
+  document.body.append(el); setTimeout(() => el.remove(), 2400);
+}
+
+function renderHome() {
+  const all = photos.flatMap(p => p.coins);
+  $("hAmt").textContent = money(sumA(all));
+  $("hSub").textContent = photos.length ? `${all.length} מטבעות ב־${photos.length} תמונות` : "עוד לא צולמו מטבעות";
+  $("mkReport").disabled = !all.length;
+  $("newCount").disabled = !photos.length;
+  $("list").innerHTML = photos.length ? photos.map((p, i) => {
+    const n = counts(p.coins);
+    const lines = D.filter(d => n[d.k]).map(d => `${n[d.k]} × ${d.n}`).join(" · ") || "אין מטבעות";
+    return `<div class="card"><img src="${urlOf(p)}" alt=""><div><b>${money(sumA(p.coins))}</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} מטבעות<br>${esc(lines)}</div></div>
+    <div class="acts"><button type="button" data-ed="${p.id}">ערוך</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
+  }).join("") : `<div class="empty">התמונות שתצלמו יופיעו כאן, והסכום יתעדכן אחרי כל תמונה.</div>`;
+}
+$("list").addEventListener("click", async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.del) {
+    if (!confirm("למחוק את התמונה מהספירה?")) return;
+    photos = photos.filter(p => p.id !== b.dataset.del); await dbDel(b.dataset.del); renderHome();
+  }
+  if (b.dataset.ed) {
+    const p = photos.find(p => p.id === b.dataset.ed);
+    cur = { id: p.id, blob: p.blob, url: urlOf(p), w: p.w, h: p.h, coins: p.coins.map(c => ({ ...c })), isNew: false, uncertain: false };
+    const ds = new Set(cur.coins.map(c => c.d)); cur.mode = ds.size === 1 ? [...ds][0] : "auto";
+    hist = []; openReview(); renderReview();
+  }
+});
+$("newCount").onclick = async () => {
+  if (!confirm("להתחיל ספירה חדשה? כל התמונות הנוכחיות יימחקו.")) return;
+  photos = []; await dbClear(); renderHome();
+};
+
+/* ---------- capture & detection ---------- */
+let worker = null, reqId = 0;
+const pending = new Map();
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker("worker.js");
+  worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
+  worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
+  return worker;
+}
+const runDetect = (data, w, h) => new Promise((res, rej) => {
+  const id = ++reqId; pending.set(id, { res, rej });
+  getWorker().postMessage({ id, buf: data.buffer, w, h }, [data.buffer]);
+});
+async function loadBitmap(file) {
+  try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch {
+    const img = new Image(); img.src = URL.createObjectURL(file);
+    await img.decode(); return img;
+  }
+}
+function drawScaled(bm, max) {
+  const W = bm.width, H = bm.height, k = Math.min(1, max / Math.max(W, H));
+  const cv = document.createElement("canvas"); cv.width = Math.round(W * k); cv.height = Math.round(H * k);
+  cv.getContext("2d").drawImage(bm, 0, 0, cv.width, cv.height); return cv;
+}
+
+let cur = null, hist = [], popAt = null;
+for (const inp of document.querySelectorAll(".pick")) inp.addEventListener("change", async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+  let bm;
+  try { bm = await loadBitmap(f); } catch { toast("לא הצלחתי לפתוח את התמונה"); return; }
+  const store = drawScaled(bm, 1400);
+  const blob = await new Promise(r => store.toBlob(r, "image/jpeg", 0.85));
+  cur = { id: null, blob, url: URL.createObjectURL(blob), w: store.width, h: store.height, coins: [], isNew: true, uncertain: false };
+  hist = []; openReview(); renderReview();
+  $("busy").classList.remove("hide");
+  try {
+    const cv = drawScaled(bm, 800), ctx = cv.getContext("2d");
+    const im = ctx.getImageData(0, 0, cv.width, cv.height);
+    const r = await runDetect(im.data, cv.width, cv.height);
+    if (!cur || !cur.isNew) return;
+    cur.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls }));
+    cur.uncertain = r.uncertain; cur.mode = "auto";
+    cur.note = "";
+    const cl = new Set(cur.coins.map(c => c.cls));
+    if (r.failed) cur.note = "קשה להבדיל בין המטבעות לרקע. נסו לצלם על משטח בצבע שונה מהמטבעות.";
+    else if (!cur.coins.length) cur.note = "לא זוהו מטבעות. הקישו על המטבעות בתמונה כדי להוסיף אותם, או צלמו שוב קרוב יותר.";
+    else if (cl.size === 1 && cur.uncertain) {
+      const only = [...cl][0], memo = lastChoice[only];
+      if (only !== "B" && memo && by[memo] && by[memo].cls === only) {
+        cur.coins.forEach(c => (c.d = memo)); cur.mode = memo;
+        cur.note = `סימנתי את כולם כ־${by[memo].n}, כמו בפעם הקודמת. אם זה לא נכון, בחרו את הסוג הנכון למעלה.`;
+      } else if (only !== "B") { cur.mode = null; cur.note = only === "G" ? "כל המטבעות זהובים. בחרו למעלה אם הם 10 אגורות או ½ שקל." : "כל המטבעות כסופים. בחרו למעלה אם הם 1, 2 או 5 שקלים."; }
+    } else if (cur.uncertain) cur.note = "בדקו שסוגי המטבעות נכונים, ותקנו בהקשה אם צריך.";
+  } catch (err) {
+    cur.note = "הזיהוי נכשל. אפשר לסמן את המטבעות בהקשה.";
+  } finally {
+    $("busy").classList.add("hide"); renderReview();
+  }
+});
+
+/* ---------- review ---------- */
+function openReview() {
+  $("rImg").src = cur.url; $("rTitle").textContent = cur.isNew ? "בדיקת התמונה" : "עריכת תמונה";
+  hidePop(); show("review", true);
+}
+$("chips").innerHTML = `<button type="button" data-k="auto">אוטומטי</button>` + D.map(d => `<button type="button" data-k="${d.k}">${d.n}</button>`).join("");
+function snap() { hist.push(JSON.stringify(cur.coins)); if (hist.length > 60) hist.shift(); $("rUndo").disabled = false; }
+function renderReview() {
+  if (!cur) return;
+  const n = counts(cur.coins);
+  $("rCnt").textContent = cur.coins.length; $("rAmt").textContent = money(sumA(cur.coins));
+  $("rBd").innerHTML = D.filter(d => n[d.k]).map(d => `<span>${n[d.k]} × ${d.n}</span>`).join("");
+  const ds = new Set(cur.coins.map(c => c.d));
+  const on = cur.mode && cur.mode !== "auto" ? (ds.size === 1 && ds.has(cur.mode) ? cur.mode : null) : (cur.coins.length ? "auto" : null);
+  for (const b of $("chips").children) b.classList.toggle("on", b.dataset.k === on);
+  $("warn").textContent = cur.note || ""; $("warn").classList.toggle("hide", !cur.note);
+  const med = medR();
+  $("marks").innerHTML = cur.coins.map((c, i) => {
+    const r = c.r || med, cls = by[c.d].cls.toLowerCase();
+    return `<button type="button" class="mk ${cls}" data-i="${i}" style="right:${((1 - c.x) * 100).toFixed(2)}%;top:${(c.y * 100).toFixed(2)}%;width:${(r * 200).toFixed(2)}%;aspect-ratio:1" aria-label="${by[c.d].n}"><span>${by[c.d].t}</span></button>`;
+  }).join("");
+}
+function medR() { const rs = cur.coins.map(c => c.r).filter(Boolean).sort((a, b) => a - b); return rs.length ? rs[rs.length >> 1] : 0.04; }
+$("chips").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b || !cur || !cur.coins.length) return;
+  snap(); const k = b.dataset.k;
+  cur.mode = k;
+  if (k === "auto") cur.coins.forEach(c => { if (c.a) c.d = c.a; });
+  else {
+    cur.coins.forEach(c => (c.d = k));
+    if (by[k].cls !== "B") { lastChoice[by[k].cls] = k; saveLast(); }
+  }
+  cur.note = ""; renderReview();
+});
+function hidePop() { $("pop").classList.add("hide"); popAt = null; }
+function showPop(x, y, i) {
+  popAt = { x, y, i }; const p = $("pop");
+  p.innerHTML = D.map(d => `<button type="button" data-k="${d.k}">${d.n}</button>`).join("") + (i != null ? `<button type="button" class="del" data-del="1">מחק מטבע</button>` : "");
+  p.classList.remove("hide");
+  const W = $("photo").clientWidth, H = $("photo").clientHeight;
+  p.style.right = Math.min(Math.max((1 - x) * W - p.offsetWidth / 2, 4), Math.max(4, W - p.offsetWidth - 4)) + "px";
+  let top = y * H + 24; if (top + p.offsetHeight > H) top = Math.max(4, y * H - p.offsetHeight - 24); p.style.top = top + "px";
+}
+$("pop").addEventListener("click", e => {
+  e.stopPropagation(); const b = e.target.closest("button"); if (!b || !popAt) return;
+  snap();
+  if (b.dataset.del) cur.coins.splice(popAt.i, 1);
+  else if (popAt.i != null) cur.coins[popAt.i].d = b.dataset.k;
+  else cur.coins.push({ x: popAt.x, y: popAt.y, r: medR(), d: b.dataset.k, a: null });
+  hidePop(); renderReview();
+});
+$("photo").addEventListener("click", e => {
+  if (!cur || !$("busy").classList.contains("hide") || e.target.closest(".pop")) return;
+  const mk = e.target.closest(".mk");
+  if (mk) { const c = cur.coins[+mk.dataset.i]; showPop(c.x, c.y, +mk.dataset.i); return; }
+  if (popAt) { hidePop(); return; }
+  const r = $("rImg").getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  if (x >= 0 && x <= 1 && y >= 0 && y <= 1) showPop(x, y, null);
+});
+$("rUndo").onclick = () => { if (!hist.length) return; cur.coins = JSON.parse(hist.pop()); $("rUndo").disabled = !hist.length; hidePop(); renderReview(); };
+$("rCancel").onclick = () => { if (cur && cur.isNew) URL.revokeObjectURL(cur.url); cur = null; history.back(); };
+$("rSave").onclick = async () => {
+  if (!cur || !$("busy").classList.contains("hide")) return;
+  const coins = cur.coins.map(c => ({ x: c.x, y: c.y, r: c.r, d: c.d, a: c.a || null, cls: c.cls || by[c.d].cls }));
+  if (cur.isNew) {
+    const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), blob: cur.blob, w: cur.w, h: cur.h, coins };
+    photos.push(p); urls.set(p.id, cur.url); await dbPut(p);
+    toast(`נשמר: ${coins.length} מטבעות, ${money(sumA(coins))}`);
+  } else {
+    const p = photos.find(p => p.id === cur.id); p.coins = coins; await dbPut(p);
+  }
+  cur = null; history.back();
+};
+
+/* ---------- report ---------- */
+const bmCache = new Map();
+async function cropFor(k) {
+  for (const p of photos) {
+    const c = p.coins.find(c => c.d === k && c.a); if (!c) continue;
+    try {
+      if (!bmCache.has(p.id)) bmCache.set(p.id, await loadBitmap(p.blob));
+      const bm = bmCache.get(p.id), S = 160, cv = document.createElement("canvas"); cv.width = cv.height = S;
+      const ctx = cv.getContext("2d"), r = c.r * bm.width * 1.08, cx = c.x * bm.width, cy = c.y * bm.height;
+      ctx.beginPath(); ctx.arc(S / 2, S / 2, S / 2, 0, Math.PI * 2); ctx.clip();
+      ctx.drawImage(bm, cx - r, cy - r, 2 * r, 2 * r, 0, 0, S, S);
+      return cv;
+    } catch {}
+  }
+  return null;
+}
+let repData = null;
+async function buildReport() {
+  const all = photos.flatMap(p => p.coins), n = counts(all), rows = D.filter(d => n[d.k]).reverse();
+  const crops = {};
+  for (const d of rows) crops[d.k] = await cropFor(d.k);
+  const when = new Date().toLocaleString("he-IL", { dateStyle: "full", timeStyle: "short" });
+  repData = { rows, n, crops, when, total: sumA(all), count: all.length };
+  $("rep").innerHTML = `<h2>דוח ספירת מטבעות</h2><div class="when">${esc(when)}</div>` +
+    rows.map(d => `<div class="rl"><div class="n">${n[d.k]}</div>${crops[d.k] ? `<img src="${crops[d.k].toDataURL("image/jpeg", .85)}" alt="${d.n}">` : `<div class="ic ${d.c}">${d.t}</div>`}<div class="nm">${d.n}</div><div class="v">${money(n[d.k] * d.a)}</div></div>`).join("") +
+    `<div class="tot"><div>סה״כ ${all.length} מטבעות</div><div class="amt">${money(repData.total)}</div></div>
+     <div class="thumbs noprint">${photos.map(p => `<img src="${urlOf(p)}" alt="">`).join("")}</div>`;
+  show("report", true);
+}
+$("mkReport").onclick = buildReport;
+$("pBack").onclick = () => history.back();
+$("pPrint").onclick = () => window.print();
+function reportText() {
+  const r = repData;
+  return `דוח ספירת מטבעות – ${r.when}\n` + r.rows.map(d => `${r.n[d.k]} × ${d.n} = ${money(r.n[d.k] * d.a)}`).join("\n") + `\nסה״כ: ${r.count} מטבעות – ${money(r.total)}`;
+}
+async function reportImage() {
+  const r = repData, W = 1080, rowH = 150, H = 260 + r.rows.length * rowH + 180;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d");
+  try { await document.fonts.load('60px "Secular One"'); } catch {}
+  x.fillStyle = "#fff"; x.fillRect(0, 0, W, H); x.direction = "rtl"; x.textBaseline = "middle";
+  x.fillStyle = "#1c2226"; x.fillRect(0, 0, W, 200);
+  x.fillStyle = "#fff"; x.textAlign = "right"; x.font = '64px "Secular One", sans-serif'; x.fillText("דוח ספירת מטבעות", W - 60, 85);
+  x.fillStyle = "#b9c1c7"; x.font = "34px Assistant, sans-serif"; x.fillText(r.when, W - 60, 150);
+  r.rows.forEach((d, i) => {
+    const y = 230 + i * rowH + rowH / 2;
+    x.fillStyle = "#16181b"; x.textAlign = "center"; x.font = '72px "Secular One", sans-serif'; x.fillText(String(r.n[d.k]), W - 110, y);
+    if (r.crops[d.k]) x.drawImage(r.crops[d.k], W - 320, y - 60, 120, 120);
+    else { x.fillStyle = d.cls === "G" ? "#d9a441" : "#c5cad0"; x.beginPath(); x.arc(W - 260, y, 60, 0, 7); x.fill(); x.fillStyle = "#16181b"; x.font = '40px "Secular One"'; x.fillText(d.t, W - 260, y); }
+    x.textAlign = "right"; x.fillStyle = "#16181b"; x.font = "600 44px Assistant, sans-serif"; x.fillText(d.n, W - 360, y);
+    x.textAlign = "left"; x.font = "700 44px Assistant, sans-serif"; x.fillText(money(r.n[d.k] * d.a), 60, y);
+    x.fillStyle = "#eee"; x.fillRect(60, y + rowH / 2 - 1, W - 120, 2);
+  });
+  const ty = 230 + r.rows.length * rowH + 90;
+  x.textAlign = "right"; x.fillStyle = "#5d646b"; x.font = "40px Assistant, sans-serif"; x.fillText(`סה״כ ${r.count} מטבעות`, W - 60, ty);
+  x.textAlign = "left"; x.fillStyle = "#8a6512"; x.font = '84px "Secular One", sans-serif'; x.fillText(money(r.total), 60, ty);
+  return new Promise(res => cv.toBlob(res, "image/png"));
+}
+$("pShare").onclick = async () => {
+  if (!repData) return;
+  const text = reportText();
+  try {
+    const blob = await reportImage(), file = new File([blob], "coin-report.png", { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text }); return; }
+    if (navigator.share) { await navigator.share({ text }); return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "coin-report.png"; a.click();
+    toast("התמונה של הדוח הורדה");
+  } catch (e) {
+    if (e && e.name === "AbortError") return;
+    try { await navigator.clipboard.writeText(text); toast("הדוח הועתק כטקסט"); } catch { toast("השיתוף לא הצליח"); }
+  }
+};
+
+/* ---------- start ---------- */
+(async () => {
+  db = await openDB();
+  photos = ((await dbAll()) || []).sort((a, b) => a.t - b.t);
+  renderHome();
+})();
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+}
