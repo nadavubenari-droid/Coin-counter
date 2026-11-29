@@ -377,6 +377,32 @@
       }
       coins.length = 0; coins.push(...keep);
     }
+    // sanity check: does every reported coin have a real rim? If not, the photo is too busy to trust
+    let messy = false;
+    {
+      const rim = (x, y, ra, rb) => {
+        let best = 0, br = ra; const st = Math.max(1, Math.round(ra / 25));
+        for (let r = ra; r <= rb; r += st) {
+          let hit = 0;
+          for (let k = 0; k < 48; k++) {
+            const ca = Math.cos((k / 48) * Math.PI * 2), sa = Math.sin((k / 48) * Math.PI * 2);
+            const px = Math.round(x + ca * r), py = Math.round(y + sa * r);
+            if (px < 1 || py < 1 || px >= w - 1 || py >= h - 1) continue;
+            for (let dd = -1; dd <= 1; dd++) {
+              const j = (py + Math.round(sa * dd)) * w + px + Math.round(ca * dd);
+              if (gm[j] < et * 0.6) continue;
+              const gl = Math.hypot(SX[j], SY[j]); if (Math.abs((SX[j] * ca + SY[j] * sa) / gl) > 0.75) { hit++; break; }
+            }
+          }
+          if (hit > best) { best = hit; br = r; }
+        }
+        return { s: best / 48, r: br };
+      };
+      const rimA = coins.map(c => rim(c.x, c.y, Math.round(c.r * 0.85), Math.round(c.r * 1.35)).s);
+      const broken = coins.length === 0 || rimA.some((v, i) => v < 0.4 && coins[i].r > Rt * 1.25) || rimA.filter(v => v < 0.45).length > coins.length * 0.3;
+      messy = broken;
+      for (let i = coins.length - 1; i >= 0; i--) if (rimA[i] < 0.4 && coins[i].r > Rt * 1.25) coins.splice(i, 1); // a 'coin' made of several coins
+    }
     // better radius: walk rays out from the centre until leaving the coin (or entering a neighbour's half)
     for (const c of coins) {
       const ex = [];
@@ -526,7 +552,7 @@
     const mg = coins.filter(c => c.tm && ALLOWED[c.cls].length > 1).map(c => { const o = ALLOWED[c.cls].filter(d => d !== c.d).map(d => c.tm[d] || 0); return (c.tm[c.d] || 0) - Math.max(...o); });
     const tmSure = mg.length > 0 && mg.reduce((p, q) => p + q, 0) / mg.length > 0.12 && Math.min(...mg) > -0.03;
     const uncertain = (costs.some(c => c.cost <= best.cost + tol && c.lab !== best.lab) && !tmSure) || (coins.every(c => c.cls === "S") && !coins.every(c => c.is12) && !tmSure) || (coins.every(c => c.cls === "G") && !tmSure);
-    return { coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db })), uncertain };
+    return { messy, coins: coins.map(c => ({ x: c.x, y: c.y, r: c.fr || c.rr / 1.1, d: c.d, cls: c.cls, bIn: c.bIn, bRing: c.bRing, aIn: c.aIn, LIn: c.LIn, LRing: c.LRing, poly: c.poly, polyBg: c.polyBg, is12: c.is12, tm: c.tm, desc: c.desc, db: c.db })), uncertain };
   }
   root.detectCoins = detectCoins;
   if (typeof module !== "undefined") module.exports = { detectCoins };

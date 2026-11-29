@@ -94,7 +94,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=9");
+  worker = new Worker("worker.js?v=10");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -138,7 +138,8 @@ async function analyzeFile(f, forced) {
     o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null }));
     o.uncertain = r.uncertain;
     const cl = new Set(o.coins.map(c => c.cls));
-    if (r.failed) o.note = "קשה להבדיל בין המטבעות לרקע. נסו לצלם על משטח בצבע שונה מהמטבעות.";
+    if (r.messy) { o.note = "התמונה עמוסה מדי לזיהוי אמין: רקע מעוצב (כמו שטרות) או מטבעות בערימה. פזרו את המטבעות בשכבה אחת על משטח חלק וצלמו שוב, או תקנו בהקשה."; o.check = true; }
+    else if (r.failed) o.note = "קשה להבדיל בין המטבעות לרקע. נסו לצלם על משטח בצבע שונה מהמטבעות.";
     else if (!o.coins.length) o.note = "לא זוהו מטבעות. הקישו על המטבעות בתמונה כדי להוסיף אותם, או צלמו שוב קרוב יותר.";
     else if (cl.size === 1 && o.uncertain) {
       const only = [...cl][0], memo = lastChoice[only];
@@ -147,7 +148,7 @@ async function analyzeFile(f, forced) {
         o.note = `סימנתי את כולם כ־${by[memo].n}, כמו בפעם הקודמת. אם זה לא נכון, בחרו את הסוג הנכון למעלה.`;
       } else if (only !== "B") { o.mode = null; o.note = only === "G" ? "כל המטבעות זהובים. בחרו למעלה אם הם 10 אגורות או ½ שקל." : "כל המטבעות כסופים. בחרו למעלה אם הם 1, 2 או 5 שקלים."; }
     } else if (o.uncertain) o.note = "בדקו שסוגי המטבעות נכונים, ותקנו בהקשה אם צריך.";
-    o.check = o.mode === null;
+    o.check = o.check || o.mode === null;
     if (forced && by[forced] && o.coins.length) { o.coins.forEach(c => (c.d = forced)); o.mode = forced; o.note = ""; o.check = false; o.taught = true; }
   } catch { o.note = "הזיהוי נכשל. אפשר לסמן את המטבעות בהקשה."; }
   return o;
