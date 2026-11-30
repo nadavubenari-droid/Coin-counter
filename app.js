@@ -112,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=47");
+  worker = new Worker("worker.js?v=48");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -238,6 +238,7 @@ async function showEngines(r) {
   if (r && r.model) rows.push(m.yolo || "מאתר מטבעות (YOLO)");
   if (r && r.cls) rows.push(m.cls || "זיהוי חריטות");
   if (r && r.gold) rows.push(m.gold || "מומחה זהוב");
+  if (r && r.silver) rows.push(m.silver || "מומחה כסוף 1/2/5");
   if (r && r.real) rows.push(m.real || "שומר סף");
   const el = $("engine"); el.textContent = "";
   const h = document.createElement("b"); h.textContent = `מנועי זיהוי פעילים (${rows.length}):`; el.append(h);

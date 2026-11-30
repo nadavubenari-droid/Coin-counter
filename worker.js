@@ -1,4 +1,4 @@
-importScripts("refs.js?v=47", "mlp.js?v=47", "gbt.js?v=47", "detect.js?v=47");
+importScripts("refs.js?v=48", "mlp.js?v=48", "gbt.js?v=48", "detect.js?v=48");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -21,8 +21,26 @@ async function loadOnnx(url, minSize) {
 function loadModel() { return ml || (ml = loadOnnx("model/coins.onnx", 100000)); }
 function loadCls() { return mc || (mc = loadOnnx("model/coin_cls.onnx", 50000)); }
 let mr = null; function loadReal() { return mr || (mr = loadOnnx("model/coin_real.onnx", 50000)); }
+let ms = null; function loadSilver() { return ms || (ms = loadOnnx("model/coin_silver.onnx", 50000)); }
 let mg = null; function loadGold() { return mg || (mg = loadOnnx("model/coin_gold.onnx", 50000)); }
 function rot90(c) { const o = new Uint8ClampedArray(c.length); for (let y = 0; y < CROP; y++) for (let x = 0; x < CROP; x++) { const s = (y * CROP + x) * 3, d = (x * CROP + (CROP - 1 - y)) * 3; o[d] = c[s]; o[d + 1] = c[s + 1]; o[d + 2] = c[s + 2]; } return o; }
+// the silver expert (1 / 2 / 5 ₪): each silver coin judged from 4 turns; adds its opinion to the engraving model's
+async function silverExpert(sess, res) {
+  const SV = ["1", "2", "5"], idx = res.coins.map((c, i) => i).filter(i => SV.includes(res.coins[i].d));
+  if (!idx.length) return res;
+  const batch = []; for (const i of idx) { let c = res.coins[i]._crop; for (let k = 0; k < 4; k++) { batch.push(c); c = rot90(c); } }
+  const P = await classify(sess, batch);
+  idx.forEach((i, q) => {
+    const c = res.coins[i], a = [0, 0, 0];
+    for (let k = 0; k < 4; k++) for (let j = 0; j < 3; j++) a[j] += P[q * 4 + k][j] / 4;
+    const e = c.engP != null && SV.includes(c.eng) ? SV.map(d => (d === c.eng ? c.engP : (1 - c.engP) / 2)) : [1 / 3, 1 / 3, 1 / 3];
+    const s = a.map((v, j) => 0.6 * v + 0.4 * e[j]), j = s.indexOf(Math.max(...s));
+    c.silver = SV[j]; c.silverP = +a[j].toFixed(3);
+    if (s[j] >= 0.6 && SV[j] !== c.d) { c.d = SV[j]; c.bySilver = true; }
+    if (s[j] >= 0.6) { c.eng = SV[j]; c.engP = Math.max(c.engP || 0, s[j]); } // the size check then respects it
+  });
+  return res;
+}
 // the brass expert (10 ag vs ½): each gold coin judged from 4 turns, then it decides when sure
 async function goldExpert(sess, res, crops) {
   const idx = res.coins.map((c, i) => i).filter(i => res.coins[i].d === "0.1" || res.coins[i].d === "0.5");
@@ -258,7 +276,7 @@ function fuseWith(base, yolo, used, out, allowed) {
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
-  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()), real: !!(await loadReal()) } }); return; }
+  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()), real: !!(await loadReal()), silver: !!(await loadSilver()) } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
@@ -273,6 +291,8 @@ self.onmessage = async e => {
     r.coins.forEach((c, i) => (c._crop = crops[i])); // each close-up travels with its coin
     const cls = await loadCls();
     if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
+    const silver = await loadSilver();
+    if (silver && r.coins.length) { try { r = await silverExpert(silver, r); } catch (err) { /* keep */ } }
     const gold = await loadGold();
     if (gold && r.coins.length) { try { r = await goldExpert(gold, r, r.coins.map(c => c._crop)); } catch (err) { /* keep */ } }
     const real = await loadReal();
