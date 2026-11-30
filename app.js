@@ -112,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=57");
+  worker = new Worker("worker.js?v=58");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -236,10 +236,8 @@ async function showEngines(r) {
   let m = {}; try { const q = await fetch("model/models.json", { cache: "no-cache" }); if (q.ok) m = await q.json(); } catch {}
   const rows = ["מודל מובנה (עצים מאומנים על התמונות שלך)"];
   if (r && r.model) rows.push(m.yolo || "מאתר מטבעות (YOLO)");
+  if (r && r.all) rows.push(m.all || "מודל מאוחד: סוג המטבע + \"זה לא מטבע\"");
   if (r && r.cls) rows.push(m.cls || "זיהוי חריטות");
-  if (r && r.gold) rows.push(m.gold || "מומחה זהוב");
-  if (r && r.silver) rows.push(m.silver || "מומחה כסוף 1/2/5");
-  if (r && r.blur) rows.push(m.blur || "מומחה מטושטשים");
   if (r && r.real) rows.push(m.real || "שומר סף");
   const el = $("engine"); el.textContent = "";
   const h = document.createElement("b"); h.textContent = `מנועי זיהוי פעילים (${rows.length}):`; el.append(h);

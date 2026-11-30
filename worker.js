@@ -1,4 +1,4 @@
-importScripts("refs.js?v=57", "mlp.js?v=57", "gbt.js?v=57", "detect.js?v=57");
+importScripts("refs.js?v=58", "mlp.js?v=58", "gbt.js?v=58", "detect.js?v=58");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -21,6 +21,7 @@ async function loadOnnx(url, minSize) {
 function loadModel() { return ml || (ml = loadOnnx("model/coins.onnx", 100000)); }
 function loadCls() { return mc || (mc = loadOnnx("model/coin_cls.onnx", 50000)); }
 let mr = null; function loadReal() { return mr || (mr = loadOnnx("model/coin_real.onnx", 50000)); }
+let ma = null; function loadAll() { return ma || (ma = loadOnnx("model/coin_all.onnx", 50000)); }
 let mb = null; function loadBlur() { return mb || (mb = loadOnnx("model/coin_blur.onnx", 50000)); }
 let ms = null; function loadSilver() { return ms || (ms = loadOnnx("model/coin_silver.onnx", 50000)); }
 let mg = null; function loadGold() { return mg || (mg = loadOnnx("model/coin_gold.onnx", 50000)); }
@@ -212,7 +213,7 @@ function refineHR(full, W, H, cx, cy, R, mode) {
 }
 
 // every close-up of a coin: 3 framings (slightly tighter / exact / looser) x 4 turns
-function views(c) { const out = []; for (const v of (c._views || [c._crop])) { let x = v; for (let k = 0; k < 4; k++) { out.push(x); x = rot90(x); } } return out; }
+function views(c) { const out = []; let x = c._crop; for (let k = 0; k < 4; k++) { out.push(x); x = rot90(x); } return out; } // 4 turns: measured as good as 12 views, 3x less work
 async function multiView(sess, coins) {
   const all = [], own = [];
   coins.forEach((c, i) => views(c).forEach(v => { all.push(v); own.push(i); }));
@@ -264,10 +265,10 @@ async function reframe(sess, res, full, w, h) {
 async function gatekeeper(sess, res) {
   const P = await multiView(sess, res.coins);
   res.coins = res.coins.filter((c, i) => {
-    const pn = P[i][1]; c.fake = +pn.toFixed(3);
+    const pn = P[i][P[i].length - 1]; c.fake = +pn.toFixed(3); // last output = "not a coin" (gatekeeper or unified model)
     // the stress lab showed real coins under glare / colour casts / blur scoring up to ~0.9 here: only near-certain verdicts remove
     if (c.both) return pn < 0.995;       // both detectors saw it
-    if (c.yoloOnly) return pn < 0.85;    // only the scene model saw it
+    if (c.yoloOnly) return pn < 0.95;    // found by the coin finder
     return pn < 0.97;
   });
   return res;
@@ -378,43 +379,38 @@ function fuseWith(base, yolo, used, out, allowed) {
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
-  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()), real: !!(await loadReal()), silver: !!(await loadSilver()), blur: !!(await loadBlur()) } }); return; }
+  if (probe) { const s = await loadModel(), u = await loadAll(), k = u ? null : await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, all: !!u, cls: !!k, real: !u && !!(await loadReal()) } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
-    let r = self.detectCoinsTTA(full, w, h, tw, th, { wantB64: true, extraRefs: extra, mine });
-    r.coins.forEach(c => { delete c.tm; delete c.desc; });
     const say = t => self.postMessage({ id, progress: t });
+    // measured: the coin finder (scanned whole + in 4 enlarged quarters) alone finds more coins than together with the
+    // older hand-made detector, with no more false finds, and is far faster. The hand-made one is the fallback.
+    let r = null;
     const sess = await loadModel();
     if (sess) {
       say("סורק את התמונה בהגדלה…");
-      try { r = fuse(r, await detectMLThorough(sess, full, w, h, tw, th), tw, th); } catch (err) { /* keep built-in result */ }
+      try { r = await detectMLThorough(sess, full, w, h, tw, th); r.coins.forEach(c => { c.yoloOnly = true; }); } catch (err) { r = null; }
     }
+    if (!r) { r = self.detectCoinsTTA(full, w, h, tw, th, { wantB64: true, extraRefs: extra, mine }); r.coins.forEach(c => { delete c.tm; delete c.desc; }); }
     // close-ups from the full-resolution photo, each coin re-centred on its sharp rim first
     const S = w / tw;
     r.coins.forEach(c => {
       let X = c.x * S, Y = c.y * S, R = c.r * S;
       try { const f = refineHR(full, w, h, X, Y, R); if (f && f.n >= 0.5 && Math.abs(f.r / R - 1) < 0.12) { X = f.x; Y = f.y; R = f.r; } } catch {}
-      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, X, Y, R * s)); c._R = R; c._X = X; c._Y = Y;
-      c._crop = c._views[1]; // the one kept with the photo for training
+      c._crop = cropCoin(full, w, h, X, Y, R); c._R = R; c._X = X; c._Y = Y; // also kept with the photo for training
     });
-    const real = await loadReal();
-    if (real && r.coins.length) { say("מוודא שכל עיגול הוא מטבע…"); try { r = await reframe(real, r, full, w, h); } catch (err) { /* keep */ } }
-    const crops = r.coins.map(c => c._crop);
-    const cls = await loadCls();
-    say(`בוחן ${r.coins.length} מטבעות מ-12 זוויות…`);
-    if (cls && crops.length) { try { r = engraving(r, await multiView(cls, r.coins)); } catch (err) { /* keep */ } }
-    const blur = await loadBlur();
-    if (blur && r.coins.length) { say("בודק מטבעות רחוקים ומטושטשים…"); try { r = await blurExpert(blur, r); } catch (err) { /* keep */ } }
-    say("מומחים בודקים מטבעות דומים…");
-    const silver = await loadSilver();
-    if (silver && r.coins.length) { try { r = await silverExpert(silver, r); } catch (err) { /* keep */ } }
-    const gold = await loadGold();
-    if (gold && r.coins.length) { try { r = await goldExpert(gold, r, r.coins.map(c => c._crop)); } catch (err) { /* keep */ } }
-    if (real && r.coins.length) { try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
+    // measured in the stress lab + on your photos (see training/lab): the silver / brass / blur experts, the extra framings
+    // and the look-again step cost time without improving results, so they are not run. One coin model + the gatekeeper.
+    const all = await loadAll();                       // the unified model (type + "not a coin"), when it exists
+    const cls = all || await loadCls();
+    const real = all || await loadReal();
+    say(`בוחן ${r.coins.length} מטבעות מ-4 כיוונים…`);
+    if (cls && r.coins.length) { try { r = engraving(r, await multiView(cls, r.coins)); } catch (err) { /* keep */ } }
+    if (real && r.coins.length) { say("מוודא שכל עיגול הוא מטבע…"); try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
     r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
-    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._views; delete c._R; delete c._X; delete c._Y; return b; }); r.crop = CROP;
+    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._R; delete c._X; delete c._Y; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });

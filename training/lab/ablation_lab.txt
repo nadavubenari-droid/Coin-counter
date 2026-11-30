@@ -1,0 +1,13 @@
+full system                       | scenes  25  found  87%  right type  86%  fake   1  perfect scenes 32%
+1 view instead of 12              | scenes  25  found  84%  right type  84%  fake   1  perfect scenes 28%
+4 turns only (1 framing)          | scenes  25  found  87%  right type  85%  fake   1  perfect scenes 36%
+3 framings only (no turns)        | scenes  25  found  85%  right type  85%  fake   1  perfect scenes 36%
+no look-again reframing           | scenes  25  found  87%  right type  86%  fake   1  perfect scenes 32%
+no blur expert                    | scenes  25  found  87%  right type  90%  fake   1  perfect scenes 28%
+no silver expert                  | scenes  25  found  87%  right type  86%  fake   1  perfect scenes 28%
+no brass expert                   | scenes  25  found  87%  right type  86%  fake   1  perfect scenes 32%
+no silver+brass+blur experts      | scenes  25  found  87%  right type  90%  fake   1  perfect scenes 28%
+no gatekeeper                     | scenes  25  found  93%  right type  85%  fake   1  perfect scenes 32%
+no doubtful-find rule             | scenes  25  found  88%  right type  85%  fake   1  perfect scenes 32%
+no size check                     | scenes  25  found  87%  right type  86%  fake   3  perfect scenes 32%
+only deep model (no experts, 1 view) | scenes  25  found  84%  right type  90%  fake   1  perfect scenes 28%

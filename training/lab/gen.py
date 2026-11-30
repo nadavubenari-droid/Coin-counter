@@ -138,13 +138,26 @@ if __name__ == '__main__':
     print(len(man), 'scenes,', sum(len(m['GT']) for m in man), 'coins')
 
 
-def yolo_dataset(out, n, seed0=0, val_frac=0.1):
-    """hard scenes as a YOLO dataset (same class order as gen_synth.py)"""
+FOCUS = {  # the four stress labs: everything mixed, and one each for blur, light and backgrounds
+    'mixed': {},
+    'blur': {'blur': ['soft', 'motion', 'soft', 'none'], 'dist': ['far', 'veryfar', 'mid']},
+    'light': {'light': ['glare', 'blinding', 'warm', 'cool', 'green', 'dim', 'shadow', 'spot']},
+    'background': {'bg': ['wood', 'fabric', 'marble', 'busy', 'solid', 'paper']},
+}
+def yolo_dataset(out, n, seed0=0, val_frac=0.1, focus=None, skip_existing=True):
+    """hard scenes as a YOLO dataset (same class order as gen_synth.py). focus: one of FOCUS (cycled when None)"""
     CLASSES = ["0.1", "0.5", "1", "2", "5", "10"]
     for sp in ('train', 'val'):
         os.makedirs(f'{out}/images/{sp}', exist_ok=True); os.makedirs(f'{out}/labels/{sp}', exist_ok=True)
+    names = list(FOCUS)
     for s in range(seed0, seed0 + n):
-        im, GT, cond = scene(s); W, H = im.size; sp = 'val' if random.Random(s).random() < val_frac else 'train'
+        sp = 'val' if random.Random(s).random() < val_frac else 'train'
+        if skip_existing and os.path.exists(f'{out}/labels/{sp}/h{s}.txt'): continue   # resume after a disconnect
+        f = focus or names[s % len(names)]; r = random.Random(s * 7 + 1)
+        cond = {k: r.choice(v) for k, v in FOCUS[f].items()}
+        try: im, GT, cond = scene(s, cond=cond)
+        except Exception as e: print('skipped scene', s, e); continue
+        W, H = im.size
         im.save(f'{out}/images/{sp}/h{s}.jpg', quality=90)
         with open(f'{out}/labels/{sp}/h{s}.txt', 'w') as fh:
             for g in GT:
