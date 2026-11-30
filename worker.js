@@ -1,4 +1,4 @@
-importScripts("refs.js?v=54", "mlp.js?v=54", "gbt.js?v=54", "detect.js?v=54");
+importScripts("refs.js?v=55", "mlp.js?v=55", "gbt.js?v=55", "detect.js?v=55");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -110,7 +110,7 @@ function engraving(res, probs) {
     let p = probs[q]; if (!p) return;
     if (p.length > CLASSES.length) { // the model can also say "not a coin"
       const px = p[CLASSES.length]; c.notCoin = +px.toFixed(3);
-      if (px >= 0.85 && !c.both) { drop.add(c); return; }
+      // (dropping is left to the gatekeeper: under odd light the engraving model is too quick to say "not a coin")
       const s = p.slice(0, CLASSES.length).reduce((a, b) => a + b, 0) || 1; p = p.slice(0, CLASSES.length).map(v => v / s);
     }
     const S = {}; CLASSES.forEach((k, i) => (S[k] = 1.3 * p[i]));
@@ -244,14 +244,31 @@ async function detectMLThorough(sess, full, w, h, tw, th) {
   return { coins: kept, uncertain: kept.some(c => c.conf < 0.5), ml: true };
 }
 
+// look again, closer: a "coin" whose circle was drawn too big looks like a small coin on a big background and the gatekeeper
+// rejects it. Try tighter circles and keep the one that looks most like a coin (stress lab: glare, checked cloth, tilt).
+async function reframe(sess, res, full, w, h) {
+  const SC = [1, 0.85, 0.72, 0.6], crops = [];
+  res.coins.forEach(c => SC.forEach(s => crops.push(cropCoin(full, w, h, c._X, c._Y, c._R * s))));
+  const P = []; for (let s = 0; s < crops.length; s += 48) P.push(...(await classify(sess, crops.slice(s, s + 48))));
+  res.coins.forEach((c, i) => {
+    let bj = 0; SC.forEach((s, j) => { if (P[i * 4 + j][1] < P[i * 4 + bj][1]) bj = j; });
+    if (bj > 0 && P[i * 4 + bj][1] < P[i * 4][1] - 0.25 && P[i * 4 + bj][1] < 0.5) {
+      const k = SC[bj]; c._R *= k; c.r *= k; c.reframed = k;
+      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, c._X, c._Y, c._R * s)); c._crop = c._views[1];
+    }
+  });
+  return res;
+}
+
 /* ---------- gatekeeper: is there really a coin, centred, in this circle? ---------- */
 async function gatekeeper(sess, res) {
   const P = await multiView(sess, res.coins);
   res.coins = res.coins.filter((c, i) => {
     const pn = P[i][1]; c.fake = +pn.toFixed(3);
-    if (c.both) return pn < 0.99;        // both detectors saw it: only an overwhelming verdict removes it
-    if (c.yoloOnly) return pn < 0.5;     // only the scene model saw it: it must look like a coin
-    return pn < 0.9;
+    // the stress lab showed real coins under glare / colour casts / blur scoring up to ~0.9 here: only near-certain verdicts remove
+    if (c.both) return pn < 0.995;       // both detectors saw it
+    if (c.yoloOnly) return pn < 0.85;    // only the scene model saw it
+    return pn < 0.97;
   });
   return res;
 }
@@ -263,9 +280,9 @@ function doubtful(res, w, h) {
   res.coins = res.coins.filter(c => {
     if (c.both) return true;
     const sure = c.engP || 0, edge = Math.min(c.x, c.y, w - c.x, h - c.y) < c.r * 1.3;
-    if (edge && sure < 0.9) return false;
+    if (edge && sure < 0.6) return false;
     // a coin half hidden under others gets an unsure engraving verdict: only drop it when the model says "not a coin"
-    if (c.notCoin != null ? c.notCoin >= 0.5 : (c.engP != null && sure < 0.5)) return false;
+    if (c.notCoin != null ? c.notCoin >= 0.9 : (c.engP != null && sure < 0.5)) return false;
     return true;
   });
   return res;
@@ -378,9 +395,11 @@ self.onmessage = async e => {
     r.coins.forEach(c => {
       let X = c.x * S, Y = c.y * S, R = c.r * S;
       try { const f = refineHR(full, w, h, X, Y, R); if (f && f.n >= 0.5 && Math.abs(f.r / R - 1) < 0.12) { X = f.x; Y = f.y; R = f.r; } } catch {}
-      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, X, Y, R * s)); c._R = R;
+      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, X, Y, R * s)); c._R = R; c._X = X; c._Y = Y;
       c._crop = c._views[1]; // the one kept with the photo for training
     });
+    const real = await loadReal();
+    if (real && r.coins.length) { say("מוודא שכל עיגול הוא מטבע…"); try { r = await reframe(real, r, full, w, h); } catch (err) { /* keep */ } }
     const crops = r.coins.map(c => c._crop);
     const cls = await loadCls();
     say(`בוחן ${r.coins.length} מטבעות מ-12 זוויות…`);
@@ -392,11 +411,10 @@ self.onmessage = async e => {
     if (silver && r.coins.length) { try { r = await silverExpert(silver, r); } catch (err) { /* keep */ } }
     const gold = await loadGold();
     if (gold && r.coins.length) { try { r = await goldExpert(gold, r, r.coins.map(c => c._crop)); } catch (err) { /* keep */ } }
-    const real = await loadReal();
     if (real && r.coins.length) { try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
     r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
-    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._views; delete c._R; return b; }); r.crop = CROP;
+    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._views; delete c._R; delete c._X; delete c._Y; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });
