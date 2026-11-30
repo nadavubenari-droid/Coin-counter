@@ -112,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=49");
+  worker = new Worker("worker.js?v=50");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -333,12 +333,42 @@ function camStats() {
   $("cLast").classList.toggle("has", !!p);
   if (p) { $("cLastImg").src = urlOf(p); $("cLastN").textContent = `${p.coins.length} · ${money(sumA(p.coins))}`; }
 }
+// full-resolution stills: the browser's photo API (whole sensor, 12–50 MP) instead of a frame of the preview video
+let imgCap = null, photoSize = null;
+const CAM_HINT = "צלמו, והתמונה תופיע במסך הבית בזמן שהיא מנותחת. בחרו סוג למעלה אם כל המטבעות בצילום מאותו סוג.";
 async function openCamera() {
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } }, audio: false });
   } catch { stream = null; $("natCam").click(); return; }
   $("vid").srcObject = stream; camShots = [];
+  imgCap = null; photoSize = null;
+  const track = stream.getVideoTracks()[0];
+  try {
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.focusMode && caps.focusMode.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+  } catch {}
+  if ("ImageCapture" in window) {
+    try {
+      imgCap = new ImageCapture(track);
+      const pc = await imgCap.getPhotoCapabilities();
+      if (pc && pc.imageWidth && pc.imageWidth.max) photoSize = { imageWidth: pc.imageWidth.max, imageHeight: pc.imageHeight.max };
+    } catch { imgCap = null; }
+  }
+  $("cHint").textContent = CAM_HINT;
   $("cam").classList.remove("hide"); history.pushState({ v: "cam" }, ""); camStats();
+}
+async function stillPhoto() {
+  if (imgCap) {
+    try {
+      const shot = imgCap.takePhoto(photoSize || {});
+      const blob = await Promise.race([shot, new Promise((_, no) => setTimeout(() => no(new Error("slow")), 6000))]);
+      if (blob && blob.size > 20000) return blob;
+    } catch {}
+  }
+  const v = $("vid"); if (!v.videoWidth) return null;   // fallback: the sharpest the preview offers
+  const cv = document.createElement("canvas"); cv.width = v.videoWidth; cv.height = v.videoHeight;
+  cv.getContext("2d").drawImage(v, 0, 0);
+  return await new Promise(r => cv.toBlob(r, "image/jpeg", 0.95));
 }
 function stopCamera() {
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
@@ -346,14 +376,15 @@ function stopCamera() {
 }
 $("openCam").onclick = openCamera;
 $("shutter").onclick = async () => {
-  const v = $("vid"); if (!v.videoWidth) return;
-  const cv = document.createElement("canvas"); cv.width = v.videoWidth; cv.height = v.videoHeight;
-  cv.getContext("2d").drawImage(v, 0, 0);
+  const sh = $("shutter"); if (sh.disabled) return;
+  sh.disabled = true; $("cHint").textContent = "מצלם באיכות מלאה… החזיקו יציב";
   $("flash").classList.add("on"); setTimeout(() => $("flash").classList.remove("on"), 60);
   if (navigator.vibrate) navigator.vibrate(30);
   const forced = camType;
-  const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", 0.92));
-  history.back();                       // straight back to the home screen
+  const blob = await stillPhoto();
+  sh.disabled = false;
+  if (!blob) return;
+  history.back();                       // straight back to the home screen (stops the camera)
   analyseInBackground(blob, forced);    // the photo appears there as a skeleton until its result is ready
 };
 $("cLast").onclick = async () => {
