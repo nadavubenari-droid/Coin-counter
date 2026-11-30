@@ -112,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=53");
+  worker = new Worker("worker.js?v=54");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
