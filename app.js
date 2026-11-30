@@ -112,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=45");
+  worker = new Worker("worker.js?v=46");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -231,6 +231,18 @@ function drawScaled(bm, max) {
   const x = cv.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(src, 0, 0, tw, th); return cv;
 }
 
+// which recognition engines this phone has loaded, with the training each came from (model/models.json)
+async function showEngines(r) {
+  let m = {}; try { const q = await fetch("model/models.json", { cache: "no-cache" }); if (q.ok) m = await q.json(); } catch {}
+  const rows = ["מודל מובנה (עצים מאומנים על התמונות שלך)"];
+  if (r && r.model) rows.push(m.yolo || "מאתר מטבעות (YOLO)");
+  if (r && r.cls) rows.push(m.cls || "זיהוי חריטות");
+  if (r && r.gold) rows.push(m.gold || "מומחה זהוב");
+  if (r && r.real) rows.push(m.real || "שומר סף");
+  const el = $("engine"); el.textContent = "";
+  const h = document.createElement("b"); h.textContent = `מנועי זיהוי פעילים (${rows.length}):`; el.append(h);
+  const ul = document.createElement("ul"); ul.className = "eng"; rows.forEach(t => { const li = document.createElement("li"); li.textContent = "✓ " + t; ul.append(li); }); el.append(ul);
+}
 // sharp close-ups of each coin (cut by the worker from the full-resolution photo), kept as small JPEGs
 async function cropBlobs(bufs, S, coins) {
   const out = {}, cv = document.createElement("canvas"); cv.width = cv.height = S; const x = cv.getContext("2d");
@@ -631,7 +643,7 @@ $("ghSetup").onclick = async () => {
   restoreLearning();
   // which detector is active? (trained model if model/coins.onnx exists)
   const id = ++reqId;
-  pending.set(id, { res: r => { $("engine").textContent = r && r.model ? `מנוע זיהוי: מודל מובנה + מודל Colab${r.cls ? " + זיהוי חריטות" : ""}${r.gold ? " + מומחה זהוב" : ""}${r.real ? " + שומר סף" : ""}, משולבים ✓` : "מנוע זיהוי: מודל מובנה, מאומן על התמונות שלך ✓"; }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
+  pending.set(id, { res: r => { showEngines(r); }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
   getWorker().postMessage({ id, probe: true });
 })();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
