@@ -1,4 +1,4 @@
-importScripts("refs.js?v=40", "mlp.js?v=40", "gbt.js?v=40", "detect.js?v=40");
+importScripts("refs.js?v=41", "mlp.js?v=41", "gbt.js?v=41", "detect.js?v=41");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -146,7 +146,8 @@ function doubtful(res, w, h) {
     if (c.both) return true;
     const sure = c.engP || 0, edge = Math.min(c.x, c.y, w - c.x, h - c.y) < c.r * 1.3;
     if (edge && sure < 0.9) return false;
-    if (c.engP != null && sure < 0.5) return false;
+    // a coin half hidden under others gets an unsure engraving verdict: only drop it when the model says "not a coin"
+    if (c.notCoin != null ? c.notCoin >= 0.5 : (c.engP != null && sure < 0.5)) return false;
     return true;
   });
   return res;
