@@ -1,4 +1,4 @@
-importScripts("refs.js?v=46", "mlp.js?v=46", "gbt.js?v=46", "detect.js?v=46");
+importScripts("refs.js?v=47", "mlp.js?v=47", "gbt.js?v=47", "detect.js?v=47");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -196,7 +196,7 @@ function sizeCheck(res) {
       for (let i = cs.length - 1; i >= 0; i--) if (!res.coins.includes(cs[i])) cs.splice(i, 1);
     }
     for (const c of cs) {
-      if (c.cls === "G" || c.d === "10" || (c.d === "5" && c.is12) || (c.eng === c.d && c.engP >= 0.85)) continue; // a sure engraving wins over size // 12 corners seen: that is a 5, whatever the size
+      if (c.cls === "G" || c.d === "10" || (c.d === "5" && c.is12) || (c.eng === c.d && c.engP >= 0.6)) continue; // the engraving outranks size (2 ₪ and 5 ₪ differ by only 11% in size) // 12 corners seen: that is a 5, whatever the size
       const mm = c.r / s, err = d => Math.abs(Math.log(mm / MM[d]));
       const fits = ["1", "2", "5"].filter(d => !(d === "5" && c.not12 && !c.is12));
       const best = fits.sort((a, b) => err(a) - err(b))[0];
