@@ -85,7 +85,7 @@ let homeJobs = Promise.resolve();
 function analyseInBackground(blob, forced, txt) {
   const q = addPending(blob, txt);
   homeJobs = homeJobs.then(async () => {
-    try { const o = await analyzeFile(blob, forced); const coins = await savePhoto(o); donePending(q); toast(`נוסף: ${coins.length} מטבעות, ${money(sumA(coins))}`); }
+    try { const o = await analyzeFile(blob, forced, t => { q.txt = t; renderHome(); }); const coins = await savePhoto(o); donePending(q); toast(`נוסף: ${coins.length} מטבעות, ${money(sumA(coins))}`); }
     catch { donePending(q); toast("לא הצלחתי לזהות את התמונה"); }
   });
 }
@@ -112,8 +112,8 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=50");
-  worker.onmessage = e => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
+  worker = new Worker("worker.js?v=51");
+  worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
 }
@@ -206,8 +206,8 @@ async function restoreLearning() {
   if (ghToken()) pushGist();
 }
 
-const runDetect = (data, w, h, tw, th) => new Promise((res, rej) => {
-  const id = ++reqId; pending.set(id, { res, rej });
+const runDetect = (data, w, h, tw, th, prog) => new Promise((res, rej) => {
+  const id = ++reqId; pending.set(id, { res, rej, prog });
   getWorker().postMessage({ id, buf: data.buffer, w, h, tw: tw || w, th: th || h, extra: myRefs, mine: myCoins }, [data.buffer]);
 });
 async function loadBitmap(file) {
@@ -259,7 +259,7 @@ async function cropBlobs(bufs, S, coins) {
 let cur = null, hist = [], popAt = null, queue = [], qTotal = 0;
 
 // detect coins in an image file; returns a review object (cur-shaped)
-async function analyzeFile(f, forced) {
+async function analyzeFile(f, forced, prog) {
   const bm = await loadBitmap(f);
   const store = drawScaled(bm, 1400);
   const blob = await new Promise(r => store.toBlob(r, "image/jpeg", 0.85));
@@ -272,7 +272,7 @@ async function analyzeFile(f, forced) {
     const fx = full.getContext("2d"); fx.drawImage(src, 0, 0);
     const im = fx.getImageData(0, 0, sw, sh);
     const k = Math.min(1, 800 / Math.max(sw, sh)), cvw = Math.round(sw * k), cvh = Math.round(sh * k);
-    const r = await runDetect(im.data, sw, sh, cvw, cvh);
+    const r = await runDetect(im.data, sw, sh, cvw, cvh, prog);
     const cv = { width: cvw, height: cvh };
     o.coins = r.coins.map(c => ({ x: c.x / cv.width, y: c.y / cv.height, r: c.r / cv.width, d: c.d, a: c.d, cls: c.cls, db: c.db || null, fv: c.fv || null, cid: Math.random().toString(36).slice(2, 10) }));
     o.crops = await cropBlobs(r.crops || [], r.crop || 128, o.coins);

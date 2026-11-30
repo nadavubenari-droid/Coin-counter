@@ -1,4 +1,4 @@
-importScripts("refs.js?v=50", "mlp.js?v=50", "gbt.js?v=50", "detect.js?v=50");
+importScripts("refs.js?v=51", "mlp.js?v=51", "gbt.js?v=51", "detect.js?v=51");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -28,11 +28,10 @@ function rot90(c) { const o = new Uint8ClampedArray(c.length); for (let y = 0; y
 async function silverExpert(sess, res) {
   const SV = ["1", "2", "5"], idx = res.coins.map((c, i) => i).filter(i => SV.includes(res.coins[i].d));
   if (!idx.length) return res;
-  const batch = []; for (const i of idx) { let c = res.coins[i]._crop; for (let k = 0; k < 4; k++) { batch.push(c); c = rot90(c); } }
-  const P = await classify(sess, batch);
+  const A = await multiView(sess, idx.map(i => res.coins[i]));
   idx.forEach((i, q) => {
     const c = res.coins[i], a = [0, 0, 0];
-    for (let k = 0; k < 4; k++) for (let j = 0; j < 3; j++) a[j] += P[q * 4 + k][j] / 4;
+    for (let j = 0; j < 3; j++) a[j] = A[q][j];
     const e = c.engP != null && SV.includes(c.eng) ? SV.map(d => (d === c.eng ? c.engP : (1 - c.engP) / 2)) : [1 / 3, 1 / 3, 1 / 3];
     const s = a.map((v, j) => 0.6 * v + 0.4 * e[j]), j = s.indexOf(Math.max(...s));
     c.silver = SV[j]; c.silverP = +a[j].toFixed(3);
@@ -45,14 +44,13 @@ async function silverExpert(sess, res) {
 async function goldExpert(sess, res, crops) {
   const idx = res.coins.map((c, i) => i).filter(i => res.coins[i].d === "0.1" || res.coins[i].d === "0.5");
   if (!idx.length) return res;
-  const batch = []; for (const i of idx) { let c = crops[i]; for (let k = 0; k < 4; k++) { batch.push(c); c = rot90(c); } }
-  const P = await classify(sess, batch);
+  const A = await multiView(sess, idx.map(i => res.coins[i]));
   // size is evidence too (½ = 26 mm, 10 ag = 22 mm): the photo's scale from all coins, when they agree on one
   const ks = res.coins.filter(c => MM[c.d]).map(c => c.r / MM[c.d]).sort((a, b) => a - b);
   let s = ks.length >= 3 ? ks[ks.length >> 1] : 0;
   if (s && ks.filter(v => Math.abs(v / s - 1) < 0.06).length < ks.length * 0.6) s = 0;
   idx.forEach((i, q) => {
-    let a = 0; for (let k = 0; k < 4; k++) a += P[q * 4 + k][0] / 4; // P(10 ag) from the engraving
+    let a = A[q][0]; // P(10 ag) from the engraving, over all framings and turns
     const c = res.coins[i];
     let z = Math.log(Math.max(a, 1e-4) / Math.max(1 - a, 1e-4));
     if (s) { const mm = c.r / s; z += 25 * (Math.abs(Math.log(mm / 26)) - Math.abs(Math.log(mm / 22))); }
@@ -159,9 +157,77 @@ async function detectML(sess, rgba, w, h) {
   return { coins, uncertain: coins.some(c => c.conf < 0.5), ml: true };
 }
 
+
+/* ---------- thorough mode: more looks at every coin ---------- */
+// precise radius from the full-resolution photo: edge search along rays + robust circle fit
+// precise centre & rim of one coin on the full-resolution photo (edge search along rays + robust circle fit)
+function refineHR(full, W, H, cx, cy, R, mode) {
+  const L = (x, y) => { const x0 = Math.max(0, Math.min(W - 2, x | 0)), y0 = Math.max(0, Math.min(H - 2, y | 0)), fx = x - x0, fy = y - y0;
+    const g = (xx, yy) => { const o = (yy * W + xx) * 4; return 0.3 * full[o] + 0.59 * full[o + 1] + 0.11 * full[o + 2]; };
+    return (g(x0, y0) * (1 - fx) + g(x0 + 1, y0) * fx) * (1 - fy) + (g(x0, y0 + 1) * (1 - fx) + g(x0 + 1, y0 + 1) * fx) * fy; };
+  const pts = [], N = 120;
+  for (let k = 0; k < N; k++) {
+    const a = 2 * Math.PI * k / N, ca = Math.cos(a), sa = Math.sin(a);
+    const prof = []; for (let t = 0.78 * R; t <= 1.22 * R; t += 0.5) prof.push(L(cx + ca * t, cy + sa * t));
+    let best = 0, bi = -1;
+    for (let i = 2; i < prof.length - 2; i++) { const gr = Math.abs(prof[i + 2] + prof[i + 1] - prof[i - 1] - prof[i - 2]); if (gr > best) { best = gr; bi = i; } }
+    if (mode === 'outer' && bi > 0) { for (let i = prof.length - 3; i > bi; i--) { const gr = Math.abs(prof[i + 2] + prof[i + 1] - prof[i - 1] - prof[i - 2]); if (gr > 0.45 * best) { bi = i; break; } } }
+    if (bi > 0 && best > 12) pts.push([cx + ca * (0.78 * R + bi * 0.5), cy + sa * (0.78 * R + bi * 0.5), best]);
+  }
+  if (pts.length < 30) return null;
+  let use = pts, fit = null;
+  for (let it = 0; it < 3; it++) {
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0, n = use.length;
+    for (const [x, y] of use) { const z = x * x + y * y; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; sz += z; sxz += x * z; syz += y * z; }
+    const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], b = [sxz, syz, sz];
+    const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det(A); if (!D) return null;
+    const sol = [0, 1, 2].map(j => det(A.map((r, i) => r.map((v, q) => (q === j ? b[i] : v)))) / D);
+    const fx = sol[0] / 2, fy = sol[1] / 2, fr = Math.sqrt(sol[2] + fx * fx + fy * fy);
+    fit = { x: fx, y: fy, r: fr };
+    const res = pts.map(([x, y]) => Math.abs(Math.hypot(x - fx, y - fy) - fr)); const med = res.slice().sort((a, b) => a - b)[res.length >> 1];
+    use = pts.filter((p, i) => res[i] <= Math.max(1, 2.5 * med));
+  }
+  if (Math.abs(fit.r / R - 1) > 0.18 || Math.hypot(fit.x - cx, fit.y - cy) > 0.2 * R) return null;
+  return Object.assign(fit, { n: use.length / N });
+}
+
+// every close-up of a coin: 3 framings (slightly tighter / exact / looser) x 4 turns
+function views(c) { const out = []; for (const v of (c._views || [c._crop])) { let x = v; for (let k = 0; k < 4; k++) { out.push(x); x = rot90(x); } } return out; }
+async function multiView(sess, coins) {
+  const all = [], own = [];
+  coins.forEach((c, i) => views(c).forEach(v => { all.push(v); own.push(i); }));
+  const P = [];
+  for (let s = 0; s < all.length; s += 48) P.push(...(await classify(sess, all.slice(s, s + 48))));
+  const avg = coins.map(() => null), n = coins.map(() => 0);
+  P.forEach((p, j) => { const i = own[j]; if (!avg[i]) avg[i] = p.map(() => 0); p.forEach((v, k) => (avg[i][k] += v)); n[i]++; });
+  return avg.map((a, i) => (a ? a.map(v => v / n[i]) : null));
+}
+// the scene model also looks at the photo enlarged, in 4 overlapping quarters: small or far coins become clear
+async function detectMLThorough(sess, full, w, h, tw, th) {
+  const base = await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th);
+  const k = Math.min(2, Math.max(w, h) / Math.max(tw, th));
+  if (k < 1.3) return base;
+  const bw = Math.round(tw * k), bh = Math.round(th * k), big = self.areaResize(full, w, h, bw, bh);
+  const Tw = Math.ceil(bw * 0.6), Th = Math.ceil(bh * 0.6), found = base.coins.map(c => Object.assign({}, c));
+  for (const ox of [0, bw - Tw]) for (const oy of [0, bh - Th]) {
+    const tile = new Uint8ClampedArray(Tw * Th * 4);
+    for (let y = 0; y < Th; y++) tile.set(big.subarray(((oy + y) * bw + ox) * 4, ((oy + y) * bw + ox + Tw) * 4), y * Tw * 4);
+    const t = await detectML(sess, tile, Tw, Th);
+    for (const c of t.coins) {
+      const cut = (c.x - c.r < 2 && ox > 0) || (c.y - c.r < 2 && oy > 0) || (c.x + c.r > Tw - 2 && ox + Tw < bw) || (c.y + c.r > Th - 2 && oy + Th < bh);
+      if (!cut) found.push(Object.assign({}, c, { x: (c.x + ox) / k, y: (c.y + oy) / k, r: c.r / k }));
+    }
+  }
+  found.sort((a, b) => b.conf - a.conf);
+  const kept = [];
+  for (const c of found) if (!kept.some(q => Math.hypot(q.x - c.x, q.y - c.y) < Math.max(q.r, c.r) * 0.5)) kept.push(c);
+  return { coins: kept, uncertain: kept.some(c => c.conf < 0.5), ml: true };
+}
+
 /* ---------- gatekeeper: is there really a coin, centred, in this circle? ---------- */
 async function gatekeeper(sess, res) {
-  const P = await classify(sess, res.coins.map(c => c._crop));
+  const P = await multiView(sess, res.coins);
   res.coins = res.coins.filter((c, i) => {
     const pn = P[i][1]; c.fake = +pn.toFixed(3);
     if (c.both) return pn < 0.99;        // both detectors saw it: only an overwhelming verdict removes it
@@ -282,15 +348,25 @@ self.onmessage = async e => {
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
     let r = self.detectCoinsTTA(full, w, h, tw, th, { wantB64: true, extraRefs: extra, mine });
     r.coins.forEach(c => { delete c.tm; delete c.desc; });
+    const say = t => self.postMessage({ id, progress: t });
     const sess = await loadModel();
     if (sess) {
-      try { r = fuse(r, await detectML(sess, self.areaResize(full, w, h, tw, th), tw, th), tw, th); } catch (err) { /* keep built-in result */ }
+      say("סורק את התמונה בהגדלה…");
+      try { r = fuse(r, await detectMLThorough(sess, full, w, h, tw, th), tw, th); } catch (err) { /* keep built-in result */ }
     }
-    // close-ups from the full-resolution photo: for the engraving model, and kept with the photo for training
-    const S = w / tw, crops = r.coins.map(c => cropCoin(full, w, h, c.x * S, c.y * S, c.r * S));
-    r.coins.forEach((c, i) => (c._crop = crops[i])); // each close-up travels with its coin
+    // close-ups from the full-resolution photo, each coin re-centred on its sharp rim first
+    const S = w / tw;
+    r.coins.forEach(c => {
+      let X = c.x * S, Y = c.y * S, R = c.r * S;
+      try { const f = refineHR(full, w, h, X, Y, R); if (f && f.n >= 0.5 && Math.abs(f.r / R - 1) < 0.12) { X = f.x; Y = f.y; R = f.r; } } catch {}
+      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, X, Y, R * s));
+      c._crop = c._views[1]; // the one kept with the photo for training
+    });
+    const crops = r.coins.map(c => c._crop);
     const cls = await loadCls();
-    if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
+    say(`בוחן ${r.coins.length} מטבעות מ-12 זוויות…`);
+    if (cls && crops.length) { try { r = engraving(r, await multiView(cls, r.coins)); } catch (err) { /* keep */ } }
+    say("מומחים בודקים מטבעות דומים…");
     const silver = await loadSilver();
     if (silver && r.coins.length) { try { r = await silverExpert(silver, r); } catch (err) { /* keep */ } }
     const gold = await loadGold();
@@ -299,7 +375,7 @@ self.onmessage = async e => {
     if (real && r.coins.length) { try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
     r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
-    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; return b; }); r.crop = CROP;
+    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._views; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });
