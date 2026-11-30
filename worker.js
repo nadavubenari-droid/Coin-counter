@@ -1,4 +1,4 @@
-importScripts("refs.js?v=41", "mlp.js?v=41", "gbt.js?v=41", "detect.js?v=41");
+importScripts("refs.js?v=42", "mlp.js?v=42", "gbt.js?v=42", "detect.js?v=42");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -20,6 +20,7 @@ async function loadOnnx(url, minSize) {
 }
 function loadModel() { return ml || (ml = loadOnnx("model/coins.onnx", 100000)); }
 function loadCls() { return mc || (mc = loadOnnx("model/coin_cls.onnx", 50000)); }
+let mr = null; function loadReal() { return mr || (mr = loadOnnx("model/coin_real.onnx", 50000)); }
 let mg = null; function loadGold() { return mg || (mg = loadOnnx("model/coin_gold.onnx", 50000)); }
 function rot90(c) { const o = new Uint8ClampedArray(c.length); for (let y = 0; y < CROP; y++) for (let x = 0; x < CROP; x++) { const s = (y * CROP + x) * 3, d = (x * CROP + (CROP - 1 - y)) * 3; o[d] = c[s]; o[d + 1] = c[s + 1]; o[d + 2] = c[s + 2]; } return o; }
 // the brass expert (10 ag vs ½): each gold coin judged from 4 turns, then it decides when sure
@@ -138,6 +139,18 @@ async function detectML(sess, rgba, w, h) {
   return { coins, uncertain: coins.some(c => c.conf < 0.5), ml: true };
 }
 
+/* ---------- gatekeeper: is there really a coin, centred, in this circle? ---------- */
+async function gatekeeper(sess, res) {
+  const P = await classify(sess, res.coins.map(c => c._crop));
+  res.coins = res.coins.filter((c, i) => {
+    const pn = P[i][1]; c.fake = +pn.toFixed(3);
+    if (c.both) return pn < 0.99;        // both detectors saw it: only an overwhelming verdict removes it
+    if (c.yoloOnly) return pn < 0.5;     // only the scene model saw it: it must look like a coin
+    return pn < 0.9;
+  });
+  return res;
+}
+
 /* ---------- doubtful finds: a "coin" only one detector saw, that the engraving model can't confirm ----------
    (both detectors see nearly every real coin; lone finds at the photo's edge are mostly shadows, objects, frames) */
 function doubtful(res, w, h) {
@@ -175,7 +188,7 @@ function sizeCheck(res) {
       res.coins = res.coins.filter(c => {
         const mm = c.r / s;
         if (mm < 15.5 || mm > 30) return false;
-        if (c.yoloOnly && Math.abs(Math.log(mm / MM[c.d])) > 0.13) return false;
+        if (c.yoloOnly && !(c.engP >= 0.9) && Math.abs(Math.log(mm / MM[c.d])) > 0.18) return false; // a sure engraving vouches for it
         return true;
       });
       for (let i = cs.length - 1; i >= 0; i--) if (!res.coins.includes(cs[i])) cs.splice(i, 1);
@@ -206,6 +219,7 @@ const LOOK = (c, d) => {
     return true;
 };
 function fuseWith(base, yolo, used, out, allowed) {
+  const ratios = []; // how the scene model's box size relates to the measured rim, in this photo
   for (const c of base.coins) {
     let bi = -1, bd = 1e9;
     yolo.coins.forEach((y, j) => {
@@ -215,7 +229,7 @@ function fuseWith(base, yolo, used, out, allowed) {
     });
     if (bi < 0) { out.push(c); continue; }
     used.add(bi);
-    const y = yolo.coins[bi];
+    const y = yolo.coins[bi]; ratios.push(c.r / y.r);
     if (y.d === c.d) { out.push(Object.assign({}, c, { both: true })); continue; }
     // disagreement: add up the evidence for every type and keep the best one the coin's look allows
     const P = Object.assign({ "0.1": 0, "0.5": 0, "1": 0, "2": 0, "5": 0, "10": 0 }, c.gprob || {});
@@ -233,7 +247,8 @@ function fuseWith(base, yolo, used, out, allowed) {
     if (out.some(c => Math.hypot(c.x - y.x, c.y - y.y) < (c.r + y.r) * 0.7)) return;
     const fam = out.length ? out.map(c => c.r).sort((a, b) => a - b)[out.length >> 1] : y.r;
     if (y.r < fam / 1.8 || y.r > fam * 1.8) return; // a coin can't be half or double the others' size
-    out.push(Object.assign({}, y, { yoloOnly: true }));
+    const k = ratios.length >= 3 ? ratios.slice().sort((a, b) => a - b)[ratios.length >> 1] : 1;
+    out.push(Object.assign({}, y, { r: y.r * k, yoloOnly: true }));
   });
   return { coins: out, messy: base.messy, uncertain: base.uncertain || out.some(c => c.yoloOnly), tta: base.tta, ml: true };
 }
@@ -241,7 +256,7 @@ function fuseWith(base, yolo, used, out, allowed) {
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
-  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()) } }); return; }
+  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()), real: !!(await loadReal()) } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
@@ -258,6 +273,8 @@ self.onmessage = async e => {
     if (cls && crops.length) { try { r = engraving(r, await classify(cls, crops)); } catch (err) { /* keep */ } }
     const gold = await loadGold();
     if (gold && r.coins.length) { try { r = await goldExpert(gold, r, r.coins.map(c => c._crop)); } catch (err) { /* keep */ } }
+    const real = await loadReal();
+    if (real && r.coins.length) { try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
     r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
     r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; return b; }); r.crop = CROP;
