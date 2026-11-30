@@ -1,4 +1,4 @@
-importScripts("refs.js?v=52", "mlp.js?v=52", "gbt.js?v=52", "detect.js?v=52");
+importScripts("refs.js?v=53", "mlp.js?v=53", "gbt.js?v=53", "detect.js?v=53");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -21,9 +21,24 @@ async function loadOnnx(url, minSize) {
 function loadModel() { return ml || (ml = loadOnnx("model/coins.onnx", 100000)); }
 function loadCls() { return mc || (mc = loadOnnx("model/coin_cls.onnx", 50000)); }
 let mr = null; function loadReal() { return mr || (mr = loadOnnx("model/coin_real.onnx", 50000)); }
+let mb = null; function loadBlur() { return mb || (mb = loadOnnx("model/coin_blur.onnx", 50000)); }
 let ms = null; function loadSilver() { return ms || (ms = loadOnnx("model/coin_silver.onnx", 50000)); }
 let mg = null; function loadGold() { return mg || (mg = loadOnnx("model/coin_gold.onnx", 50000)); }
 function rot90(c) { const o = new Uint8ClampedArray(c.length); for (let y = 0; y < CROP; y++) for (let x = 0; x < CROP; x++) { const s = (y * CROP + x) * 3, d = (x * CROP + (CROP - 1 - y)) * 3; o[d] = c[s]; o[d + 1] = c[s + 1]; o[d + 2] = c[s + 2]; } return o; }
+// the blur expert: trained only on far / blurry coins. Its voice grows as the coin gets smaller in the photo
+async function blurExpert(sess, res) {
+  const A = await multiView(sess, res.coins);
+  res.coins.forEach((c, i) => {
+    const b = A[i]; if (!b || !c.engProbs) return;
+    const R = c._R || 100, w = Math.max(0.1, Math.min(0.7, (90 - R) / 80)); // ~0.7 for tiny coins, 0.1 for big sharp ones
+    const p = c.engProbs.map((v, k) => (1 - w) * v + w * (b[k] || 0));
+    c.blurP = +Math.max(...b).toFixed(3); c.blurW = +w.toFixed(2);
+    const top = p.indexOf(Math.max(...p)), d = CLASSES[top];
+    c.engProbs = p; c.eng = d || c.eng; c.engP = p[top];
+    if (d && d !== c.d && p[top] >= 0.6 && allowedLook(c, d)) { c.d = d; c.cls = CLS[d]; c.byBlur = true; }
+  });
+  return res;
+}
 // the silver expert (1 / 2 / 5 ₪): each silver coin judged from 4 turns; adds its opinion to the engraving model's
 async function silverExpert(sess, res) {
   const SV = ["1", "2", "5"], idx = res.coins.map((c, i) => i).filter(i => SV.includes(res.coins[i].d));
@@ -346,7 +361,7 @@ function fuseWith(base, yolo, used, out, allowed) {
 self.onmessage = async e => {
   const { id, buf, extra, probe, mine } = e.data;
   let { w, h } = e.data;
-  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()), real: !!(await loadReal()), silver: !!(await loadSilver()) } }); return; }
+  if (probe) { const s = await loadModel(), k = await loadCls(); self.postMessage({ id, ok: true, res: { model: !!s, cls: !!k, gold: !!(await loadGold()), real: !!(await loadReal()), silver: !!(await loadSilver()), blur: !!(await loadBlur()) } }); return; }
   try {
     const full = new Uint8ClampedArray(buf), tw = e.data.tw || w, th = e.data.th || h;
     // built-in detector: several looks at the photo (sizes and rotations), then a vote per coin
@@ -363,13 +378,15 @@ self.onmessage = async e => {
     r.coins.forEach(c => {
       let X = c.x * S, Y = c.y * S, R = c.r * S;
       try { const f = refineHR(full, w, h, X, Y, R); if (f && f.n >= 0.5 && Math.abs(f.r / R - 1) < 0.12) { X = f.x; Y = f.y; R = f.r; } } catch {}
-      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, X, Y, R * s));
+      c._views = [0.94, 1, 1.06].map(s => cropCoin(full, w, h, X, Y, R * s)); c._R = R;
       c._crop = c._views[1]; // the one kept with the photo for training
     });
     const crops = r.coins.map(c => c._crop);
     const cls = await loadCls();
     say(`בוחן ${r.coins.length} מטבעות מ-12 זוויות…`);
     if (cls && crops.length) { try { r = engraving(r, await multiView(cls, r.coins)); } catch (err) { /* keep */ } }
+    const blur = await loadBlur();
+    if (blur && r.coins.length) { say("בודק מטבעות רחוקים ומטושטשים…"); try { r = await blurExpert(blur, r); } catch (err) { /* keep */ } }
     say("מומחים בודקים מטבעות דומים…");
     const silver = await loadSilver();
     if (silver && r.coins.length) { try { r = await silverExpert(silver, r); } catch (err) { /* keep */ } }
@@ -379,7 +396,7 @@ self.onmessage = async e => {
     if (real && r.coins.length) { try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
     r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
-    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._views; return b; }); r.crop = CROP;
+    r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._views; delete c._R; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
     self.postMessage({ id, ok: false, error: String(err && err.message || err) });

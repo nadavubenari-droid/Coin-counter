@@ -112,7 +112,7 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=52");
+  worker = new Worker("worker.js?v=53");
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -239,6 +239,7 @@ async function showEngines(r) {
   if (r && r.cls) rows.push(m.cls || "זיהוי חריטות");
   if (r && r.gold) rows.push(m.gold || "מומחה זהוב");
   if (r && r.silver) rows.push(m.silver || "מומחה כסוף 1/2/5");
+  if (r && r.blur) rows.push(m.blur || "מומחה מטושטשים");
   if (r && r.real) rows.push(m.real || "שומר סף");
   const el = $("engine"); el.textContent = "";
   const h = document.createElement("b"); h.textContent = `מנועי זיהוי פעילים (${rows.length}):`; el.append(h);
