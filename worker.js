@@ -1,4 +1,4 @@
-importScripts("refs.js?v=43", "mlp.js?v=43", "gbt.js?v=43", "detect.js?v=43");
+importScripts("refs.js?v=44", "mlp.js?v=44", "gbt.js?v=44", "detect.js?v=44");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -89,7 +89,9 @@ function engraving(res, probs) {
     // switching between brass and silver (or to/from the two-tone 10) needs a very sure engraving: colour is strong evidence too
     const fam = k => CLS[k];
     const okFam = k => fam(k) === fam(c.d) || p[CLASSES.indexOf(k)] >= 0.95;
-    const d = order.find(k => ok(k) && okFam(k)) || c.d;
+    // the engraving model has proven more reliable than the colour cues (a palm-side 10 ₪ can look plain brass): when it is clearly sure, it decides
+    const top = p.indexOf(Math.max(...p));
+    const d = p[top] >= 0.8 ? CLASSES[top] : (order.find(k => ok(k) && okFam(k)) || c.d);
     c.eng = CLASSES[p.indexOf(Math.max(...p))]; c.engP = Math.max(...p);
     if (d !== c.d) { c.d = d; c.cls = CLS[d]; c.byEngraving = true; }
   });
