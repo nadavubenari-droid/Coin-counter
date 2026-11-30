@@ -1,4 +1,4 @@
-importScripts("refs.js?v=51", "mlp.js?v=51", "gbt.js?v=51", "detect.js?v=51");
+importScripts("refs.js?v=52", "mlp.js?v=52", "gbt.js?v=52", "detect.js?v=52");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -53,7 +53,10 @@ async function goldExpert(sess, res, crops) {
     let a = A[q][0]; // P(10 ag) from the engraving, over all framings and turns
     const c = res.coins[i];
     let z = Math.log(Math.max(a, 1e-4) / Math.max(1 - a, 1e-4));
-    if (s) { const mm = c.r / s; z += 25 * (Math.abs(Math.log(mm / 26)) - Math.abs(Math.log(mm / 22))); }
+    // the deep engraving model's own 10 ag-vs-½ verdict counts as much as the brass expert's
+    if (c.engProbs) { const p1 = c.engProbs[0], p5 = c.engProbs[1]; if (p1 + p5 > 0.3) z += Math.log(Math.max(p1, 1e-4) / Math.max(p5, 1e-4)); }
+    // size helps, gently: a tilted camera makes far coins look smaller, so it must not outvote the engraving
+    if (s) { const mm = c.r / s; z += 10 * (Math.abs(Math.log(mm / 26)) - Math.abs(Math.log(mm / 22))); }
     a = 1 / (1 + Math.exp(-z)); c.gold = +a.toFixed(3);
     const d = a >= 0.75 ? "0.1" : a <= 0.25 ? "0.5" : null;
     if (d && d !== c.d) { c.d = d; c.cls = "G"; c.byGold = true; }
@@ -109,6 +112,7 @@ function engraving(res, probs) {
     const top = p.indexOf(Math.max(...p));
     const d = p[top] >= 0.8 ? CLASSES[top] : (order.find(k => ok(k) && okFam(k)) || c.d);
     c.eng = CLASSES[p.indexOf(Math.max(...p))]; c.engP = Math.max(...p);
+    c.engProbs = p;
     if (d !== c.d) { c.d = d; c.cls = CLS[d]; c.byEngraving = true; }
   });
   if (drop.size) { res.coins = res.coins.filter(c => !drop.has(c)); res.dropped = drop.size; }
