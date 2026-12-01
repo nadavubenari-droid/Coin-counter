@@ -8,7 +8,9 @@ REF=[('0.1',p) for p in [(415,158),(493,161),(425,235),(503,236)]]+[('2',(180,29
  [('1',p) for p in [(177,533),(188,596),(128,623),(190,777),(250,752),(200,842),(262,817),(210,907),(280,877),(222,970),(286,941),(240,1032),(302,1006),(267,1093),(327,1066)]]+\
  [('5',p) for p in [(456,738),(542,735)]]+[('0.5',p) for p in [(555,942),(645,967)]]+[('10',p) for p in [(518,1121),(605,1122)]]+\
  [('0.1',p) for p in [(826,258),(898,278),(836,330),(908,352),(815,403),(892,424),(817,480),(893,500),(819,555),(897,577),(853,702),(932,706),(850,779),(930,783),(833,855),(920,859),(826,932),(905,937),(822,1012),(901,1014)]]
-RL=[d for d,_ in REF]; RP=np.array([p for _,p in REF],float); assert len(RP)==46
+import json
+if os.environ.get('REF'): REF=[(d,tuple(p)) for d,p in json.load(open(os.environ['REF']))]; TRUTH={d:sum(1 for q,_ in REF if q==d) for d in ['0.1','0.5','1','2','5','10']}
+RL=[d for d,_ in REF]; RP=np.array([p for _,p in REF],float); N=len(RP)
 def match(A,B,tol):          # one-to-one nearest within tol
     D=np.linalg.norm(A[:,None]-B[None],axis=2); r,c=linear_sum_assignment(D); k=D[r,c]<tol; return r[k],c[k],D[r,c][k]
 def align(P,rmed):
@@ -43,12 +45,12 @@ for f in sorted(glob.glob(sys.argv[1]+'/*.png')):
     keep=G[:,1]<0.95; pred={d:0 for d in TRUTH}
     for i in np.where(keep)[0]: pred[CL[int(Pr[i,:6].argmax())]]+=1
     agree=np.mean([CL[int(Pr[j,:6].argmax())]==RL[i] for i,j in zip(a,bi)])
-    ok=len(a)>=38
+    ok=len(a)>=int(N*.85)
     rows.append((os.path.basename(f),len(C),len(a),round(agree,2),sum(abs(pred[d]-TRUTH[d]) for d in TRUTH),int(keep.sum())))
     if ok and out:
         for i,j in zip(a,bi):
             c=C[j]; os.makedirs(f'{out}/{RL[i]}',exist_ok=True)
-            for k,sc_ in enumerate([0.95,1,1.05]): crop(im,c,sc_).save(f'{out}/{RL[i]}/vid2_{os.path.basename(f)[2:5]}_{i}_{k}.jpg',quality=92); tot+=1
+            for k,sc_ in enumerate([0.95,1,1.05]): crop(im,c,sc_).save(f'{out}/{RL[i]}/{os.environ.get('TAG','vid2')}_{os.path.basename(f)[2:5]}_{i}_{k}.jpg',quality=92); tot+=1
         if os.path.basename(f) in ('f_010.png','f_030.png'):
             im2=im.copy(); from PIL import ImageDraw; dr=ImageDraw.Draw(im2)
             for i,j in zip(a,bi):
@@ -56,4 +58,4 @@ for f in sorted(glob.glob(sys.argv[1]+'/*.png')):
             im2.save(f'{out}/check_{os.path.basename(f)[:-4]}.jpg')
 print('frame, detected, matched to layout, model agrees with true label, system count errors, system kept')
 for r in rows: print(*r)
-print('crops',tot,'| frames used',sum(1 for r in rows if r[2]>=38),'/',len(rows))
+print('crops',tot,'| frames used',sum(1 for r in rows if r[2]>=int(N*.85)),'/',len(rows))
