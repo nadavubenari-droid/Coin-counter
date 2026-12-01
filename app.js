@@ -114,7 +114,7 @@ const pending = new Map();
 function getWorker() {
   if (worker) return worker;
   let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
-  worker = new Worker("worker.js?v=63" + (one ? "&t=1" : ""));
+  worker = new Worker("worker.js?v=64" + (one ? "&t=1" : ""));
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -626,7 +626,7 @@ function zip(files) { // STORE-only zip
   e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cs, true); e.setUint32(16, off, true);
   return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], { type: "application/zip" });
 }
-$("exportTrain").onclick = async () => {
+if ($("exportTrain")) $("exportTrain").onclick = async () => {
   const ok = photos.filter(p => !p.check && p.coins.length);
   if (!ok.length) { toast("אין עדיין תמונות מאושרות לייצוא"); return; }
   const tt = document.createElement("div"); tt.className = "toast"; document.body.append(tt);

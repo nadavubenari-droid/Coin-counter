@@ -1,4 +1,4 @@
-importScripts("refs.js?v=63", "mlp.js?v=63", "gbt.js?v=63", "detect.js?v=63");
+importScripts("refs.js?v=64", "mlp.js?v=64", "gbt.js?v=64", "detect.js?v=64");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
