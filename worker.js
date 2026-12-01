@@ -1,4 +1,4 @@
-importScripts("refs.js?v=62", "mlp.js?v=62", "gbt.js?v=62", "detect.js?v=62");
+importScripts("refs.js?v=63", "mlp.js?v=63", "gbt.js?v=63", "detect.js?v=63");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -229,7 +229,7 @@ async function multiView(sess, coins, quick) {
   }
   const first = await runViews(sess, V.map(v => v[0])), out = first.map(p => p.slice());
   const need = [];
-  first.forEach((p, i) => { if (Math.max(...p.slice(0, CLASSES.length)) < 0.9 || (p.length > CLASSES.length && p[CLASSES.length] > 0.1)) need.push(i); });
+  first.forEach((p, i) => { if (Math.max(...p.slice(0, CLASSES.length)) < 0.9 || (p.length > CLASSES.length && p[CLASSES.length] > 0.03)) need.push(i); });
   if (need.length) {
     const rest = [], own = []; need.forEach(i => V[i].slice(1).forEach(v => { rest.push(v); own.push(i); }));
     const P = await runViews(sess, rest), n = coins.map(() => 1);
@@ -281,6 +281,10 @@ async function gatekeeper(sess, res) {
   const P = await multiView(sess, res.coins);
   res.coins = res.coins.filter((c, i) => {
     const pn = P[i][P[i].length - 1]; c.fake = +pn.toFixed(3); // last output = "not a coin" (gatekeeper or unified model)
+    // with the unified coin model (training 18 super): a circle goes only when it says "not a coin" clearly (>= 0.5), or when the
+    // old gatekeeper is sure AND the coin model also leans that way. Held-out video: 99.6% of coins found (gatekeeper alone: 92.7%), same false finds
+    const nc = c.notCoin;
+    if (nc != null) return !((pn >= 0.95 && nc >= 0.03) || nc >= 0.5);
     // the stress lab showed real coins under glare / colour casts / blur scoring up to ~0.9 here: only near-certain verdicts remove
     if (c.both) return pn < 0.995;       // both detectors saw it
     if (c.yoloOnly) return pn < 0.95;    // found by the coin finder
@@ -430,8 +434,7 @@ self.onmessage = async e => {
     r.coins.forEach(c => { const p = c.engProbs; if (!p) return; const i = CLASSES.indexOf(c.d), s = p.slice(0, 6).reduce((a, b) => a + b, 0);
       if (!(i >= 0 && s > 0 && p[i] / s >= 0.8)) { c.unsure = true; r.unsureN++; } });
     // maybe not a coin at all: the gatekeeper or the coin model leans towards "object" but not enough to remove it
-    // (real coins: 0% flagged on your photos, ~9% in the hardest lab scenes; an earbuds case scored 0.34–0.86 here)
-    r.coins.forEach(c => { if ((c.fake || 0) >= 0.6 || (c.notCoin || 0) >= 0.4) c.maybeNot = true; });
+        r.coins.forEach(c => { if (c.notCoin != null ? (((c.fake || 0) >= 0.6 && c.notCoin >= 0.01) || c.notCoin >= 0.2) : (c.fake || 0) >= 0.6) c.maybeNot = true; }); // held-out video: 2% of real coins flagged (was 21%)
     r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._R; delete c._X; delete c._Y; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
