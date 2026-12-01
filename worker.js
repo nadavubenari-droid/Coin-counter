@@ -1,4 +1,4 @@
-importScripts("refs.js?v=59", "mlp.js?v=59", "gbt.js?v=59", "detect.js?v=59");
+importScripts("refs.js?v=60", "mlp.js?v=60", "gbt.js?v=60", "detect.js?v=60");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -410,6 +410,10 @@ self.onmessage = async e => {
     if (real && r.coins.length) { say("מוודא שכל עיגול הוא מטבע…"); try { r = await gatekeeper(real, r); } catch (err) { /* keep */ } }
     r = doubtful(r, tw, th);
     r = sizeCheck(r); // may drop coins: keep each close-up with its own coin
+    // coins whose final type the coin model is not sure about (< 0.8): measured on held-out video frames, this flags ~4% of coins and catches ~80% of the wrong ones
+    r.unsureN = 0;
+    r.coins.forEach(c => { const p = c.engProbs; if (!p) return; const i = CLASSES.indexOf(c.d), s = p.slice(0, 6).reduce((a, b) => a + b, 0);
+      if (!(i >= 0 && s > 0 && p[i] / s >= 0.8)) { c.unsure = true; r.unsureN++; } });
     r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._R; delete c._X; delete c._Y; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
