@@ -113,7 +113,8 @@ let worker = null, reqId = 0;
 const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker("worker.js?v=61");
+  let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
+  worker = new Worker("worker.js?v=62" + (one ? "&t=1" : ""));
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -235,14 +236,15 @@ function drawScaled(bm, max) {
 // which recognition engines this phone has loaded, with the training each came from (model/models.json)
 async function showEngines(r) {
   let m = {}; try { const q = await fetch("model/models.json", { cache: "no-cache" }); if (q.ok) m = await q.json(); } catch {}
-  const rows = ["מודל מובנה (עצים מאומנים על התמונות שלך)"];
-  if (r && r.model) rows.push(m.yolo || "מאתר מטבעות (YOLO)");
+  const rows = [];
+  if (r && r.model) rows.push(m.yolo || "מאתר מטבעות (YOLO)"); else rows.push("מודל מובנה (עצים מאומנים על התמונות שלך)"); // the built-in one only runs when the coin finder is missing
   if (r && r.all) rows.push(m.all || "מודל מאוחד: סוג המטבע + \"זה לא מטבע\"");
   if (r && r.cls) rows.push(m.cls || "זיהוי חריטות");
   if (r && r.real) rows.push(m.real || "שומר סף");
   const el = $("engine"); el.textContent = "";
   const h = document.createElement("b"); h.textContent = `מנועי זיהוי פעילים (${rows.length}):`; el.append(h);
   const ul = document.createElement("ul"); ul.className = "eng"; rows.forEach(t => { const li = document.createElement("li"); li.textContent = "✓ " + t; ul.append(li); }); el.append(ul);
+  if (r && r.threads) { const s = document.createElement("div"); s.textContent = r.threads > 1 ? `רץ על ${r.threads} ליבות במקביל` : "רץ על ליבה אחת"; el.append(s); }
 }
 // sharp close-ups of each coin (cut by the worker from the full-resolution photo), kept as small JPEGs
 async function cropBlobs(bufs, S, coins) {
@@ -685,8 +687,13 @@ $("ghSetup").onclick = async () => {
   restoreLearning();
   // which detector is active? (trained model if model/coins.onnx exists)
   const id = ++reqId;
-  pending.set(id, { res: r => { showEngines(r); }, rej: () => { $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓"; } });
-  getWorker().postMessage({ id, probe: true });
+  let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
+  const multi = self.crossOriginIsolated && !one;
+  const probe = wait => new Promise(done => { const id = ++reqId; const t = wait ? setTimeout(() => { pending.delete(id); done("timeout"); }, wait) : 0; pending.set(id, { res: x => { clearTimeout(t); done(x); }, rej: () => { clearTimeout(t); done(null); } }); getWorker().postMessage({ id, probe: true }); });
+  let r = await probe(multi ? 120000 : 0);
+  // several cores failed to start the models on this phone (error or no answer): go back to one core for good
+  if (multi && (r === "timeout" || (r && !r.model))) { try { localStorage.setItem("cc-onecore", "1"); } catch {} if (worker) worker.terminate(); worker = null; for (const p of pending.values()) p.rej(new Error("restart")); pending.clear(); r = await probe(); }
+  if (r && r !== "timeout") showEngines(r); else $("engine").textContent = "מנוע זיהוי: מודל מובנה ✓";
 })();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 }
