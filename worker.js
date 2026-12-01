@@ -1,4 +1,4 @@
-importScripts("refs.js?v=60", "mlp.js?v=60", "gbt.js?v=60", "detect.js?v=60");
+importScripts("refs.js?v=61", "mlp.js?v=61", "gbt.js?v=61", "detect.js?v=61");
 
 /* ---------- trained model (model/coins.onnx), used automatically when present ---------- */
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
@@ -414,6 +414,9 @@ self.onmessage = async e => {
     r.unsureN = 0;
     r.coins.forEach(c => { const p = c.engProbs; if (!p) return; const i = CLASSES.indexOf(c.d), s = p.slice(0, 6).reduce((a, b) => a + b, 0);
       if (!(i >= 0 && s > 0 && p[i] / s >= 0.8)) { c.unsure = true; r.unsureN++; } });
+    // maybe not a coin at all: the gatekeeper or the coin model leans towards "object" but not enough to remove it
+    // (real coins: 0% flagged on your photos, ~9% in the hardest lab scenes; an earbuds case scored 0.34–0.86 here)
+    r.coins.forEach(c => { if ((c.fake || 0) >= 0.6 || (c.notCoin || 0) >= 0.4) c.maybeNot = true; });
     r.crops = r.coins.map(c => { const b = c._crop.buffer; delete c._crop; delete c._R; delete c._X; delete c._Y; return b; }); r.crop = CROP;
     self.postMessage({ id, ok: true, res: r }, r.crops);
   } catch (err) {
