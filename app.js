@@ -64,15 +64,19 @@ function toast(t) {
 // a photo being analysed shows right away as a skeleton card (its own picture, shimmering), replaced by the result
 let pendingCards = [];
 const skels = () => pendingCards.map(q => `<div class="card skel" aria-busy="true"><div class="sk-img">${q.url ? `<img src="${q.url}" alt="">` : ""}<i class="sk-scan"></i></div><div><div class="sk-line w40"></div><div class="sk-line w70"></div><div class="sk-line w55"></div><div class="sk-txt">${esc(q.txt || "מזהה מטבעות…")}</div></div><div></div></div>`).join("");
+// a photo with coins the system is not sure about stays locked: no amount until you checked those coins
+const needsCheck = p => p.coins.some(c => c.u || c.n);
 function renderHome() {
-  const all = photos.flatMap(p => p.coins);
-  $("hAmt").textContent = money(sumA(all));
-  $("hSub").textContent = photos.length ? `${all.length} מטבעות ב־${photos.length} תמונות` : "עוד לא צולמו מטבעות";
+  const all = photos.flatMap(p => p.coins), wait = photos.filter(needsCheck).length;
+  $("hAmt").textContent = wait ? "🔒" : money(sumA(all));
+  $("hSub").textContent = !photos.length ? "עוד לא צולמו מטבעות" : wait ? `${wait === 1 ? "תמונה אחת ממתינה" : wait + " תמונות ממתינות"} לבדיקה – הסכום יופיע אחריה` : `${all.length} מטבעות ב־${photos.length} תמונות`;
   $("mkReport").disabled = !all.length;
   $("newCount").disabled = !photos.length;
   $("list").innerHTML = photos.length ? photos.map((p, i) => {
     const n = counts(p.coins);
     const lines = D.filter(d => n[d.k]).map(d => `${n[d.k]} × ${d.n}`).join(" · ") || "אין מטבעות";
+    if (needsCheck(p)) return `<div class="card locked"><img src="${urlOf(p)}" alt=""><div><b>🔒 ממתין לבדיקה</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} עיגולים</div><span class="chk">⚠ ${checkMsg(p.coins)}</span></div>
+    <div class="acts"><button type="button" class="pri" data-ed="${p.id}">בדוק</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
     return `<div class="card"><img src="${urlOf(p)}" alt=""><div><b>${money(sumA(p.coins))}</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} מטבעות<br>${esc(lines)}</div>${p.check ? `<span class="chk">⚠ ${checkMsg(p.coins) || "בדקו את סוג המטבעות"}</span>` : ""}</div>
     <div class="acts"><button type="button" data-ed="${p.id}">ערוך</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
   }).join("") + skels()
@@ -85,7 +89,7 @@ let homeJobs = Promise.resolve();
 function analyseInBackground(blob, forced, txt) {
   const q = addPending(blob, txt);
   homeJobs = homeJobs.then(async () => {
-    try { const o = await analyzeFile(blob, forced, t => { q.txt = t; renderHome(); }); const coins = await savePhoto(o); donePending(q); toast(`נוסף: ${coins.length} מטבעות, ${money(sumA(coins))}`); }
+    try { const o = await analyzeFile(blob, forced, t => { q.txt = t; renderHome(); }); const coins = await savePhoto(o); donePending(q); toast(coins.some(c => c.u || c.n) ? `נוסף: ${checkMsg(coins)} לפני שיוצג הסכום` : `נוסף: ${coins.length} מטבעות, ${money(sumA(coins))}`); }
     catch { donePending(q); toast("לא הצלחתי לזהות את התמונה"); }
   });
 }
@@ -114,7 +118,7 @@ const pending = new Map();
 function getWorker() {
   if (worker) return worker;
   let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
-  worker = new Worker("worker.js?v=64" + (one ? "&t=1" : ""));
+  worker = new Worker("worker.js?v=65" + (one ? "&t=1" : ""));
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -433,7 +437,8 @@ function snap() { hist.push(JSON.stringify(cur.coins)); if (hist.length > 60) hi
 function renderReview() {
   if (!cur) return;
   const n = counts(cur.coins);
-  $("rCnt").textContent = cur.coins.length; $("rAmt").textContent = money(sumA(cur.coins));
+  const left = cur.coins.filter(c => c.u || c.n).length;
+  $("rCnt").textContent = cur.coins.length; $("rAmt").textContent = left ? `🔒 עוד ${left} לבדיקה` : money(sumA(cur.coins));
   $("rBd").innerHTML = D.filter(d => n[d.k]).map(d => `<span>${n[d.k]} × ${d.n}</span>`).join("");
   const ds = new Set(cur.coins.map(c => c.d));
   const on = cur.mode == null ? null : cur.mode !== "auto" ? (ds.size === 1 && ds.has(cur.mode) ? cur.mode : null) : (cur.coins.length ? "auto" : null);
@@ -461,7 +466,8 @@ $("chips").addEventListener("click", e => {
 function hidePop() { $("pop").classList.add("hide"); popAt = null; }
 function showPop(x, y, i) {
   popAt = { x, y, i }; const p = $("pop");
-  p.innerHTML = D.map(d => `<button type="button" data-k="${d.k}">${d.n}</button>`).join("") + (i != null ? `<button type="button" class="del" data-del="1">מחק מטבע</button>` : "");
+  const now = i != null ? cur.coins[i].d : null; // the type it has now: tap it to confirm it is right
+  p.innerHTML = D.map(d => `<button type="button" data-k="${d.k}"${d.k === now ? ' class="on"' : ""}>${d.k === now ? "✓ " : ""}${d.n}</button>`).join("") + (i != null ? `<button type="button" class="del" data-del="1">${cur.coins[i].n ? "לא מטבע – מחק" : "מחק מטבע"}</button>` : "");
   p.classList.remove("hide");
   const W = $("photo").clientWidth, H = $("photo").clientHeight;
   p.style.right = Math.min(Math.max((1 - x) * W - p.offsetWidth / 2, 4), Math.max(4, W - p.offsetWidth - 4)) + "px";
@@ -558,7 +564,11 @@ async function buildReport() {
      <h3 class="anh">איך התמונות נותחו</h3><p class="anp">ליד כל מטבע כתוב המספר שלו בספירה והסוג שזוהה. הקישו "הגדל" כדי לראות מקרוב.</p>` + analysisHTML();
   show("report", true);
 }
-$("mkReport").onclick = buildReport;
+$("mkReport").onclick = () => {
+  const p = photos.find(needsCheck);
+  if (p) { toast("קודם צריך לבדוק את המטבעות המסומנים"); const b = document.querySelector(`[data-ed="${p.id}"]`); if (b) b.click(); return; }
+  buildReport();
+};
 $("rep").addEventListener("click", e => {
   const b = e.target.closest(".zm"); if (!b) return;
   const w = b.closest(".anb").querySelector(".anw"), on = w.classList.toggle("big");
