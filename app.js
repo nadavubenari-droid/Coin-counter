@@ -68,14 +68,14 @@ const skels = () => pendingCards.map(q => `<div class="card skel" aria-busy="tru
 const needsCheck = p => p.coins.some(c => c.u || c.n);
 function renderHome() {
   const all = photos.flatMap(p => p.coins), wait = photos.filter(needsCheck).length;
-  $("hAmt").textContent = wait ? "🔒" : money(sumA(all));
+  $("hAmt").textContent = wait ? "❗" : money(sumA(all));
   $("hSub").textContent = !photos.length ? "עוד לא צולמו מטבעות" : wait ? `${wait === 1 ? "תמונה אחת ממתינה" : wait + " תמונות ממתינות"} לבדיקה – הסכום יופיע אחריה` : `${all.length} מטבעות ב־${photos.length} תמונות`;
   $("mkReport").disabled = !all.length;
   $("newCount").disabled = !photos.length;
   $("list").innerHTML = photos.length ? photos.map((p, i) => {
     const n = counts(p.coins);
     const lines = D.filter(d => n[d.k]).map(d => `${n[d.k]} × ${d.n}`).join(" · ") || "אין מטבעות";
-    if (needsCheck(p)) return `<div class="card locked"><img src="${urlOf(p)}" alt=""><div><b>🔒 ממתין לבדיקה</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} עיגולים</div><span class="chk">⚠ ${checkMsg(p.coins)}</span></div>
+    if (needsCheck(p)) return `<div class="card locked"><img src="${urlOf(p)}" alt=""><div><b>❗ ממתין לבדיקה</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} עיגולים</div><span class="chk">⚠ ${checkMsg(p.coins)}</span></div>
     <div class="acts"><button type="button" class="pri" data-ed="${p.id}">בדוק</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
     return `<div class="card"><img src="${urlOf(p)}" alt=""><div><b>${money(sumA(p.coins))}</b><div class="ln">תמונה ${i + 1} · ${p.coins.length} מטבעות<br>${esc(lines)}</div>${p.check ? `<span class="chk">⚠ ${checkMsg(p.coins) || "בדקו את סוג המטבעות"}</span>` : ""}</div>
     <div class="acts"><button type="button" data-ed="${p.id}">ערוך</button><button type="button" data-del="${p.id}">מחק</button></div></div>`;
@@ -118,7 +118,7 @@ const pending = new Map();
 function getWorker() {
   if (worker) return worker;
   let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
-  worker = new Worker("worker.js?v=65" + (one ? "&t=1" : ""));
+  worker = new Worker("worker.js?v=66" + (one ? "&t=1" : ""));
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -438,7 +438,7 @@ function renderReview() {
   if (!cur) return;
   const n = counts(cur.coins);
   const left = cur.coins.filter(c => c.u || c.n).length;
-  $("rCnt").textContent = cur.coins.length; $("rAmt").textContent = left ? `🔒 עוד ${left} לבדיקה` : money(sumA(cur.coins));
+  $("rCnt").textContent = cur.coins.length; $("rAmt").textContent = left ? `❗ עוד ${left} לבדיקה` : money(sumA(cur.coins));
   $("rBd").innerHTML = D.filter(d => n[d.k]).map(d => `<span>${n[d.k]} × ${d.n}</span>`).join("");
   const ds = new Set(cur.coins.map(c => c.d));
   const on = cur.mode == null ? null : cur.mode !== "auto" ? (ds.size === 1 && ds.has(cur.mode) ? cur.mode : null) : (cur.coins.length ? "auto" : null);
