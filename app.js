@@ -8,6 +8,12 @@ const D = [
   { k: "5", a: 500, n: "5 שקלים", t: "5", c: "c5", cls: "S" },
   { k: "10", a: 1000, n: "10 שקלים", t: "10", c: "c10", cls: "B" }];
 const by = Object.fromEntries(D.map(d => [d.k, d]));
+// banknotes are typed in by hand (no photo): count per note, kept with the current count
+const NOTES = [{ k: "20", a: 2000, n: "20 שקלים" }, { k: "50", a: 5000, n: "50 שקלים" }, { k: "100", a: 10000, n: "100 שקלים" }, { k: "200", a: 20000, n: "200 שקלים" }];
+let notes = {}; try { notes = JSON.parse(localStorage.getItem("cc-notes") || "{}"); } catch {}
+const saveNotes = () => { try { localStorage.setItem("cc-notes", JSON.stringify(notes)); } catch {} };
+const notesSum = () => NOTES.reduce((s, b) => s + (notes[b.k] || 0) * b.a, 0);
+const notesCount = () => NOTES.reduce((s, b) => s + (notes[b.k] || 0), 0);
 const $ = id => document.getElementById(id);
 const money = a => (a / 100).toFixed(2) + " ₪";
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -68,10 +74,13 @@ const skels = () => pendingCards.map(q => `<div class="card skel" aria-busy="tru
 const needsCheck = p => p.coins.some(c => c.u || c.n);
 function renderHome() {
   const all = photos.flatMap(p => p.coins), wait = photos.filter(needsCheck).length;
-  $("hAmt").textContent = wait ? "❗" : money(sumA(all));
-  $("hSub").textContent = !photos.length ? "עוד לא צולמו מטבעות" : wait ? `${wait === 1 ? "תמונה אחת ממתינה" : wait + " תמונות ממתינות"} לבדיקה – הסכום יופיע אחריה` : `${all.length} מטבעות ב־${photos.length} תמונות`;
-  $("mkReport").disabled = !all.length;
-  $("newCount").disabled = !photos.length;
+  const nn = notesCount();
+  $("hAmt").textContent = wait ? "❗" : money(sumA(all) + notesSum());
+  $("hSub").textContent = wait ? `${wait === 1 ? "תמונה אחת ממתינה" : wait + " תמונות ממתינות"} לבדיקה – הסכום יופיע אחריה`
+    : !photos.length && !nn ? "עוד לא צולמו מטבעות" : [photos.length ? `${all.length} מטבעות ב־${photos.length} תמונות` : "", nn ? `${nn} שטרות` : ""].filter(Boolean).join(" · ");
+  $("mkReport").disabled = !all.length && !nn;
+  $("newCount").disabled = !photos.length && !nn;
+  renderNotes();
   $("list").innerHTML = photos.length ? photos.map((p, i) => {
     const n = counts(p.coins);
     const lines = D.filter(d => n[d.k]).map(d => `${n[d.k]} × ${d.n}`).join(" · ") || "אין מטבעות";
@@ -108,9 +117,26 @@ $("list").addEventListener("click", async e => {
   }
 });
 $("newCount").onclick = async () => {
-  if (!confirm("להתחיל ספירה חדשה? כל התמונות הנוכחיות יימחקו.")) return;
-  photos = []; await dbClear(); renderHome();
+  if (!confirm("להתחיל ספירה חדשה? כל התמונות והשטרות הנוכחיים יימחקו.")) return;
+  photos = []; notes = {}; saveNotes(); await dbClear(); renderHome();
 };
+function renderNotes() {
+  const el = $("notes"); if (!el || el.contains(document.activeElement)) return; // don't redraw while typing
+  el.innerHTML = NOTES.map(b => `<div class="nrow"><div class="bn">₪${b.k}</div><div class="nm">${b.n}</div>
+    <div class="stp"><button type="button" data-nb="${b.k}" data-d="-1" aria-label="פחות">−</button><input type="number" inputmode="numeric" min="0" data-nk="${b.k}" value="${notes[b.k] || 0}"><button type="button" data-nb="${b.k}" data-d="1" aria-label="עוד">+</button></div>
+    <div class="nv">${money((notes[b.k] || 0) * b.a)}</div></div>`).join("");
+}
+$("notes").addEventListener("click", e => {
+  const b = e.target.closest("button[data-nb]"); if (!b) return;
+  notes[b.dataset.nb] = Math.max(0, (notes[b.dataset.nb] || 0) + +b.dataset.d); saveNotes(); renderHome();
+});
+$("notes").addEventListener("input", e => {
+  const i = e.target.closest("input[data-nk]"); if (!i) return;
+  notes[i.dataset.nk] = Math.max(0, Math.floor(+i.value || 0)); saveNotes();
+  const row = i.closest(".nrow"), b = NOTES.find(x => x.k === i.dataset.nk); row.querySelector(".nv").textContent = money(notes[b.k] * b.a);
+  const keep = document.activeElement; renderHome(); if (keep) keep.focus();
+});
+$("notes").addEventListener("focusout", () => setTimeout(renderNotes, 0));
 
 /* ---------- capture & detection ---------- */
 let worker = null, reqId = 0;
@@ -118,7 +144,7 @@ const pending = new Map();
 function getWorker() {
   if (worker) return worker;
   let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
-  worker = new Worker("worker.js?v=66" + (one ? "&t=1" : ""));
+  worker = new Worker("worker.js?v=67" + (one ? "&t=1" : ""));
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -557,10 +583,12 @@ async function buildReport() {
   const crops = {};
   for (const d of rows) crops[d.k] = await cropFor(d.k);
   const when = new Date().toLocaleString("he-IL", { dateStyle: "full", timeStyle: "short" });
-  repData = { rows, n, crops, when, total: sumA(all), count: all.length };
+  const nrows = NOTES.filter(b => notes[b.k]).reverse();
+  repData = { rows, n, crops, when, total: sumA(all) + notesSum(), count: all.length, nrows, nn: notesCount() };
   $("rep").innerHTML = `<h2>דוח ספירת מטבעות</h2><div class="when">${esc(when)}</div>` +
     rows.map(d => `<div class="rl"><div class="n">${n[d.k]}</div>${crops[d.k] ? `<img src="${crops[d.k].toDataURL("image/jpeg", .85)}" alt="${d.n}">` : `<div class="ic ${d.c}">${d.t}</div>`}<div class="nm">${d.n}</div><div class="v">${money(n[d.k] * d.a)}</div></div>`).join("") +
-    `<div class="tot"><div>סה״כ ${all.length} מטבעות</div><div class="amt">${money(repData.total)}</div></div>
+    nrows.map(b => `<div class="rl"><div class="n">${notes[b.k]}</div><div class="ic note">₪${b.k}</div><div class="nm">שטר ${b.n}</div><div class="v">${money(notes[b.k] * b.a)}</div></div>`).join("") +
+    `<div class="tot"><div>סה״כ ${[all.length ? all.length + " מטבעות" : "", repData.nn ? repData.nn + " שטרות" : ""].filter(Boolean).join(" · ")}</div><div class="amt">${money(repData.total)}</div></div>
      <h3 class="anh">איך התמונות נותחו</h3><p class="anp">ליד כל מטבע כתוב המספר שלו בספירה והסוג שזוהה. הקישו "הגדל" כדי לראות מקרוב.</p>` + analysisHTML();
   show("report", true);
 }
@@ -578,10 +606,10 @@ $("pBack").onclick = () => history.back();
 $("pPrint").onclick = () => window.print();
 function reportText() {
   const r = repData;
-  return `דוח ספירת מטבעות – ${r.when}\n` + r.rows.map(d => `${r.n[d.k]} × ${d.n} = ${money(r.n[d.k] * d.a)}`).join("\n") + `\nסה״כ: ${r.count} מטבעות – ${money(r.total)}`;
+  return `דוח ספירת מטבעות – ${r.when}\n` + r.rows.map(d => `${r.n[d.k]} × ${d.n} = ${money(r.n[d.k] * d.a)}`).concat(r.nrows.map(b => `${notes[b.k]} × שטר ${b.n} = ${money(notes[b.k] * b.a)}`)).join("\n") + `\nסה״כ: ${[r.count ? r.count + " מטבעות" : "", r.nn ? r.nn + " שטרות" : ""].filter(Boolean).join(" · ")} – ${money(r.total)}`;
 }
 async function reportImage() {
-  const r = repData, W = 1080, rowH = 150, H = 260 + r.rows.length * rowH + 180;
+  const r = repData, W = 1080, rowH = 150, NR = r.rows.length + r.nrows.length, H = 260 + NR * rowH + 180;
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d");
   try { await document.fonts.load('60px "Secular One"'); } catch {}
   x.fillStyle = "#fff"; x.fillRect(0, 0, W, H); x.direction = "rtl"; x.textBaseline = "middle";
@@ -597,8 +625,16 @@ async function reportImage() {
     x.textAlign = "left"; x.font = "700 44px Assistant, sans-serif"; x.fillText(money(r.n[d.k] * d.a), 60, y);
     x.fillStyle = "#eee"; x.fillRect(60, y + rowH / 2 - 1, W - 120, 2);
   });
-  const ty = 230 + r.rows.length * rowH + 90;
-  x.textAlign = "right"; x.fillStyle = "#5d646b"; x.font = "40px Assistant, sans-serif"; x.fillText(`סה״כ ${r.count} מטבעות`, W - 60, ty);
+  r.nrows.forEach((b, j) => {
+    const y = 230 + (r.rows.length + j) * rowH + rowH / 2;
+    x.fillStyle = "#16181b"; x.textAlign = "center"; x.font = '72px "Secular One", sans-serif'; x.fillText(String(notes[b.k]), W - 110, y);
+    x.fillStyle = "#cfe3d2"; x.fillRect(W - 330, y - 40, 140, 80); x.fillStyle = "#1f5130"; x.font = '38px "Secular One"'; x.fillText("₪" + b.k, W - 260, y);
+    x.textAlign = "right"; x.fillStyle = "#16181b"; x.font = "600 44px Assistant, sans-serif"; x.fillText("שטר " + b.n, W - 360, y);
+    x.textAlign = "left"; x.font = "700 44px Assistant, sans-serif"; x.fillText(money(notes[b.k] * b.a), 60, y);
+    x.fillStyle = "#eee"; x.fillRect(60, y + rowH / 2 - 1, W - 120, 2);
+  });
+  const ty = 230 + NR * rowH + 90;
+  x.textAlign = "right"; x.fillStyle = "#5d646b"; x.font = "40px Assistant, sans-serif"; x.fillText(`סה״כ ${[r.count ? r.count + " מטבעות" : "", r.nn ? r.nn + " שטרות" : ""].filter(Boolean).join(" · ")}`, W - 60, ty);
   x.textAlign = "left"; x.fillStyle = "#8a6512"; x.font = '84px "Secular One", sans-serif'; x.fillText(money(r.total), 60, ty);
   return new Promise(res => cv.toBlob(res, "image/png"));
 }

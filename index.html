@@ -147,6 +147,10 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 .tsm{font-size:14px;margin:0}
 .toast{display:none!important}body{background:#fff}.wrap{padding:0}.rep{border:0;padding:0}}
 .card.locked b{color:#ff9f1a}.acts .pri{background:#d4a93a;color:#111;border-color:#d4a93a}#pop button.on{outline:2px solid #ff9f1a}
+.notes{display:grid;gap:8px;margin:8px 0 18px}.nrow{display:grid;grid-template-columns:auto 1fr auto auto;align-items:center;gap:10px;background:#1b1f24;border-radius:14px;padding:8px 12px}
+.bn{background:#cfe3d2;color:#1f5130;font-weight:700;border-radius:6px;padding:6px 8px;min-width:54px;text-align:center}.nrow .nm{font-weight:600}.nv{min-width:84px;text-align:left;color:#d4a93a;font-weight:700}
+.stp{display:flex;align-items:center;gap:4px}.stp button{width:36px;height:36px;border-radius:10px;font-size:20px;padding:0}.stp input{width:56px;height:36px;text-align:center;border-radius:10px;border:1px solid #333a42;background:#111418;color:inherit;font-size:17px}
+.rl .ic.note{border-radius:6px;background:#cfe3d2;color:#1f5130;font-weight:700}
 </style>
 </head>
 <body>
@@ -168,6 +172,9 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
   </div>
   <h2>תמונות בספירה</h2>
   <div class="list" id="list"></div>
+  <h2>שטרות</h2>
+  <div class="mut tsm">כתבו כמה שטרות יש מכל סוג – הם נכנסים לסכום ולדוח.</div>
+  <div class="notes" id="notes"></div>
   <div class="train">
     <div class="mut" id="engine">מנוע זיהוי: בודק…</div>
     <div class="mut" id="learned"></div>
@@ -232,6 +239,6 @@ button:focus-visible,.btn:focus-within{outline:3px solid var(--brass);outline-of
 
 <div class="foot hide" id="fReport"><button id="pBack">חזרה</button><button id="pShare">שתף</button><button class="pri" id="pPrint">הדפס</button></div>
 
-<script src="app.js?v=66"></script>
+<script src="app.js?v=67"></script>
 </body>
 </html>
