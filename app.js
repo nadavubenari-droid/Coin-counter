@@ -14,6 +14,7 @@ let notes = {}; try { notes = JSON.parse(localStorage.getItem("cc-notes") || "{}
 const saveNotes = () => { try { localStorage.setItem("cc-notes", JSON.stringify(notes)); } catch {} };
 const notesSum = () => NOTES.reduce((s, b) => s + (notes[b.k] || 0) * b.a, 0);
 const notesCount = () => NOTES.reduce((s, b) => s + (notes[b.k] || 0), 0);
+const noteImgs = Object.fromEntries(NOTES.map(b => { const im = new Image(); im.src = `img/note${b.k}.jpg`; return [b.k, im]; }));
 const $ = id => document.getElementById(id);
 const money = a => (a / 100).toFixed(2) + " ₪";
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -121,14 +122,21 @@ $("newCount").onclick = async () => {
   photos = []; notes = {}; saveNotes(); await dbClear(); renderHome();
 };
 function renderNotes() {
-  const el = $("notes"); if (!el || el.contains(document.activeElement)) return; // don't redraw while typing
-  el.innerHTML = NOTES.map(b => `<div class="nrow"><div class="bn">₪${b.k}</div><div class="nm">${b.n}</div>
+  const el = $("notes"); if (!el || (document.activeElement && document.activeElement.matches("#notes input"))) return; // don't redraw while typing
+  el.innerHTML = NOTES.map(b => `<div class="nrow"><img class="bn" src="img/note${b.k}.jpg" alt="₪${b.k}"><div class="nm">${b.n}</div>
     <div class="stp"><button type="button" data-nb="${b.k}" data-d="-1" aria-label="פחות">−</button><input type="number" inputmode="numeric" min="0" data-nk="${b.k}" value="${notes[b.k] || 0}"><button type="button" data-nb="${b.k}" data-d="1" aria-label="עוד">+</button></div>
     <div class="nv">${money((notes[b.k] || 0) * b.a)}</div></div>`).join("");
 }
-$("notes").addEventListener("click", e => {
+// + / − react on touch-down (no wait for a click), and redraw only that row's number and sum
+$("notes").addEventListener("pointerdown", e => {
   const b = e.target.closest("button[data-nb]"); if (!b) return;
-  notes[b.dataset.nb] = Math.max(0, (notes[b.dataset.nb] || 0) + +b.dataset.d); saveNotes(); renderHome();
+  e.preventDefault();
+  const k = b.dataset.nb, nb = NOTES.find(x => x.k === k);
+  notes[k] = Math.max(0, (notes[k] || 0) + +b.dataset.d); saveNotes();
+  const row = b.closest(".nrow"); row.querySelector("input").value = notes[k]; row.querySelector(".nv").textContent = money(notes[k] * nb.a);
+  b.classList.add("hit"); setTimeout(() => b.classList.remove("hit"), 120);
+  if (navigator.vibrate) navigator.vibrate(8);
+  renderHome();
 });
 $("notes").addEventListener("input", e => {
   const i = e.target.closest("input[data-nk]"); if (!i) return;
@@ -144,7 +152,7 @@ const pending = new Map();
 function getWorker() {
   if (worker) return worker;
   let one = false; try { one = localStorage.getItem("cc-onecore") === "1"; } catch {}
-  worker = new Worker("worker.js?v=67" + (one ? "&t=1" : ""));
+  worker = new Worker("worker.js?v=68" + (one ? "&t=1" : ""));
   worker.onmessage = e => { const p = pending.get(e.data.id); if (p && e.data.progress) { if (p.prog) p.prog(e.data.progress); return; } if (p) { pending.delete(e.data.id); e.data.ok ? p.res(e.data.res) : p.rej(new Error(e.data.error)); } };
   worker.onerror = e => { for (const p of pending.values()) p.rej(e); pending.clear(); worker = null; };
   return worker;
@@ -587,7 +595,7 @@ async function buildReport() {
   repData = { rows, n, crops, when, total: sumA(all) + notesSum(), count: all.length, nrows, nn: notesCount() };
   $("rep").innerHTML = `<h2>דוח ספירת מטבעות</h2><div class="when">${esc(when)}</div>` +
     rows.map(d => `<div class="rl"><div class="n">${n[d.k]}</div>${crops[d.k] ? `<img src="${crops[d.k].toDataURL("image/jpeg", .85)}" alt="${d.n}">` : `<div class="ic ${d.c}">${d.t}</div>`}<div class="nm">${d.n}</div><div class="v">${money(n[d.k] * d.a)}</div></div>`).join("") +
-    nrows.map(b => `<div class="rl"><div class="n">${notes[b.k]}</div><div class="ic note">₪${b.k}</div><div class="nm">שטר ${b.n}</div><div class="v">${money(notes[b.k] * b.a)}</div></div>`).join("") +
+    nrows.map(b => `<div class="rl"><div class="n">${notes[b.k]}</div><img class="note" src="img/note${b.k}.jpg" alt="₪${b.k}"><div class="nm">שטר ${b.n}</div><div class="v">${money(notes[b.k] * b.a)}</div></div>`).join("") +
     `<div class="tot"><div>סה״כ ${[all.length ? all.length + " מטבעות" : "", repData.nn ? repData.nn + " שטרות" : ""].filter(Boolean).join(" · ")}</div><div class="amt">${money(repData.total)}</div></div>
      <h3 class="anh">איך התמונות נותחו</h3><p class="anp">ליד כל מטבע כתוב המספר שלו בספירה והסוג שזוהה. הקישו "הגדל" כדי לראות מקרוב.</p>` + analysisHTML();
   show("report", true);
@@ -628,7 +636,9 @@ async function reportImage() {
   r.nrows.forEach((b, j) => {
     const y = 230 + (r.rows.length + j) * rowH + rowH / 2;
     x.fillStyle = "#16181b"; x.textAlign = "center"; x.font = '72px "Secular One", sans-serif'; x.fillText(String(notes[b.k]), W - 110, y);
-    x.fillStyle = "#cfe3d2"; x.fillRect(W - 330, y - 40, 140, 80); x.fillStyle = "#1f5130"; x.font = '38px "Secular One"'; x.fillText("₪" + b.k, W - 260, y);
+    const im = noteImgs[b.k];
+    if (im && im.complete && im.naturalWidth) { const h = 92, w = h * im.naturalWidth / im.naturalHeight; x.save(); x.beginPath(); x.roundRect ? x.roundRect(W - 200 - w, y - h / 2, w, h, 10) : x.rect(W - 200 - w, y - h / 2, w, h); x.clip(); x.drawImage(im, W - 200 - w, y - h / 2, w, h); x.restore(); }
+    else { x.fillStyle = "#cfe3d2"; x.fillRect(W - 330, y - 40, 140, 80); x.fillStyle = "#1f5130"; x.font = '38px "Secular One"'; x.fillText("₪" + b.k, W - 260, y); }
     x.textAlign = "right"; x.fillStyle = "#16181b"; x.font = "600 44px Assistant, sans-serif"; x.fillText("שטר " + b.n, W - 360, y);
     x.textAlign = "left"; x.font = "700 44px Assistant, sans-serif"; x.fillText(money(notes[b.k] * b.a), 60, y);
     x.fillStyle = "#eee"; x.fillRect(60, y + rowH / 2 - 1, W - 120, 2);
